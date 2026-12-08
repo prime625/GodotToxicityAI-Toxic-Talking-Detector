@@ -1,0 +1,14 @@
+.bin/
+build/
+.cache/
+__pycache__/
+*.o
+*.obj
+*.so
+*.dll
+*.dylib
+*.framework/
+.DS_Store
+.vscode/
+.idea/
+godot-cpp/
