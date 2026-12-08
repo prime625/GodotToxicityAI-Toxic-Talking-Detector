@@ -81,23 +81,27 @@ if with_onnxruntime:
 else:
     print("Building without ONNX Runtime: rule-only fallback")
 
-if platform == "windows":
-    prefix, suffix = "", ".dll"
-elif platform == "macos":
-    prefix, suffix = "lib", ".dylib"
-elif platform == "ios":
-    prefix, suffix = "lib", ".a"
-else:
-    prefix, suffix = "lib", ".so"
-
 out_dir = Path("bin") / platform
 out_dir.mkdir(parents=True, exist_ok=True)
-name = f"{prefix}toxic_detector.{platform}.{arch}{suffix}"
 sources = ["src/register_types.cpp", "src/toxic_detector.cpp"]
+
 if platform == "ios":
-    # Godot iOS extensions are packaged as static archives. ONNX Runtime is
-    # deliberately disabled in this first iOS build; the archive validates
-    # the GDExtension code and will be linked with the iOS ORT framework later.
+    # Godot 4.5 iOS GDExtensions are packaged as static XCFrameworks.
+    # Build device arm64 and a universal simulator archive (arm64 + x86_64).
+    ios_simulator = ARGUMENTS.get("ios_simulator", "no").lower() in ("yes", "true", "1")
+    simulator_suffix = ".simulator" if ios_simulator else ""
+    name = f"libtoxic_detector.ios.{target}.{arch}{simulator_suffix}.a"
+    if with_onnxruntime:
+        print("ERROR: iOS ONNX Runtime linking is not enabled in this milestone.")
+        print("Use with_onnxruntime=0 until the iOS runtime package is added.")
+        Exit(1)
     env.StaticLibrary(target=str(out_dir / name), source=sources)
 else:
+    if platform == "windows":
+        prefix, suffix = "", ".dll"
+    elif platform == "macos":
+        prefix, suffix = "lib", ".dylib"
+    else:
+        prefix, suffix = "lib", ".so"
+    name = f"{prefix}toxic_detector.{platform}.{arch}{suffix}"
     env.SharedLibrary(target=str(out_dir / name), source=sources)
