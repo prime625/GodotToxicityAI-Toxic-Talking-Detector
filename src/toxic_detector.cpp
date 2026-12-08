@@ -1,111 +1,326 @@
 #include "toxic_detector.h"
 
+#include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cctype>
+#include <sstream>
+#include <utility>
 #include <string>
-#include <vector>
 
 namespace godot {
 
-static std::string normalize_text(const String &input) {
-    CharString utf8 = input.to_lower().utf8();
-    std::string out;
-    out.reserve(utf8.length());
+static const int64_t MAX_TOKENS = 128;
+static const char *LABELS[7] = {
+    "toxicity", "severe_toxicity", "obscene", "threat",
+    "insult", "identity_attack", "sexual_explicit"
+};
 
-    for (int i = 0; i < utf8.length(); ++i) {
-        unsigned char c = static_cast<unsigned char>(utf8[i]);
-        if (c >= 'a' && c <= 'z') {
-            out.push_back(static_cast<char>(c));
-        } else if (c >= '0' && c <= '9') {
-            // Common leetspeak substitutions. This is intentionally simple;
-            // more advanced Unicode/confusable handling needs dedicated tests.
+static std::string to_std(const String &s) {
+    CharString c = s.utf8();
+    return std::string(c.get_data(), static_cast<size_t>(c.length()));
+}
+
+static String from_std(const std::string &s) {
+    return String::utf8(s.c_str());
+}
+
+static std::string lowercase_ascii(std::string s) {
+    for (char &c : s) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (u < 128) c = static_cast<char>(std::tolower(u));
+    }
+    return s;
+}
+
+// The normalizer preserves spaces between words while removing common masking
+// punctuation. It also folds common leetspeak. It is intentionally not a claim
+// of complete Unicode-confusable or adversarial-text coverage.
+static std::string normalize_for_rules(const String &input) {
+    std::string s = lowercase_ascii(to_std(input));
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (std::isspace(u)) {
+            if (!out.empty() && out.back() != ' ') out.push_back(' ');
+            continue;
+        }
+        if (u >= '0' && u <= '9') {
             switch (c) {
-                case '0': out.push_back('o'); break;
-                case '1': out.push_back('i'); break;
-                case '3': out.push_back('e'); break;
-                case '4': out.push_back('a'); break;
-                case '5': out.push_back('s'); break;
-                case '7': out.push_back('t'); break;
-                default: out.push_back(static_cast<char>(c)); break;
+                case '0': c='o'; break; case '1': c='i'; break;
+                case '3': c='e'; break; case '4': c='a'; break;
+                case '5': c='s'; break; case '7': c='t'; break;
+                default: break;
             }
+            out.push_back(c);
+        } else if ((u >= 'a' && u <= 'z')) {
+            out.push_back(c);
+        } else if (c == '*' || c == '.' || c == '_' || c == '-' || c == '\\' || c == '/') {
+            // Treat masking/punctuation inside a word as separators of zero width.
+            continue;
         } else {
-            // Ignore punctuation, whitespace and masking symbols so that
-            // "f**k", "f.u.c.k" and "f u c k" normalize consistently.
+            if (!out.empty() && out.back() != ' ') out.push_back(' ');
         }
     }
+    // Common masked spelling f**k -> fk: restore the well-known form.
+    // This exact compact pattern is intentionally narrow to avoid guessing missing letters.
+    size_t pos = 0;
+    while ((pos = out.find("fk", pos)) != std::string::npos) {
+        out.replace(pos, 2, "fuck");
+        pos += 4;
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
     return out;
 }
 
-static bool contains_any(const std::string &text, const std::vector<std::string> &terms) {
-    for (const std::string &term : terms) {
-        if (!term.empty() && text.find(term) != std::string::npos) {
-            return true;
-        }
-    }
+static bool has_word_or_phrase(const std::string &text, const std::string &phrase) {
+    const std::string padded = " " + text + " ";
+    return padded.find(" " + phrase + " ") != std::string::npos;
+}
+
+static bool has_any(const std::string &text, const std::vector<std::string> &terms) {
+    for (const auto &term : terms) if (has_word_or_phrase(text, term)) return true;
     return false;
 }
 
 void ToxicDetector::_bind_methods() {
-    ClassDB::bind_method(D_METHOD("load_model", "model_path"), &ToxicDetector::load_model);
+    ClassDB::bind_method(D_METHOD("load_model", "model_path", "vocab_path"), &ToxicDetector::load_model, DEFVAL(String()));
     ClassDB::bind_method(D_METHOD("unload_model"), &ToxicDetector::unload_model);
     ClassDB::bind_method(D_METHOD("is_model_loaded"), &ToxicDetector::is_model_loaded);
     ClassDB::bind_method(D_METHOD("analyze", "text"), &ToxicDetector::analyze);
+    ClassDB::bind_method(D_METHOD("set_thresholds", "thresholds"), &ToxicDetector::set_thresholds);
+    ClassDB::bind_method(D_METHOD("get_thresholds"), &ToxicDetector::get_thresholds);
 }
 
-Error ToxicDetector::load_model(const String &p_model_path) {
-    model_path = p_model_path;
-    model_loaded = false;
+std::vector<int64_t> ToxicDetector::tokenize_to_ids(const String &text, std::vector<int64_t> &mask) const {
+    std::vector<int64_t> ids(static_cast<size_t>(MAX_TOKENS), 0);
+    mask.assign(static_cast<size_t>(MAX_TOKENS), 0);
+    if (vocab.empty()) return ids;
 
-    // ONNX Runtime is not linked in this starter milestone. Returning a clear
-    // error prevents callers from believing neural inference is active.
-    UtilityFunctions::push_warning(
-        "ToxicDetector: ONNX Runtime inference is not enabled in this build. "
-        "Rule-based analyze() remains available.");
+    auto lookup = [this](const std::string &token) -> int64_t {
+        auto it = vocab.find(token);
+        if (it == vocab.end()) {
+            auto unk = vocab.find("[UNK]");
+            return unk == vocab.end() ? 100 : unk->second;
+        }
+        return it->second;
+    };
+
+    const int64_t cls_id = lookup("[CLS]");
+    const int64_t sep_id = lookup("[SEP]");
+    const int64_t unk_id = lookup("[UNK]");
+    size_t cursor = 0;
+    ids[cursor] = cls_id; mask[cursor++] = 1;
+
+    std::string raw = lowercase_ascii(to_std(text));
+    std::vector<std::string> words;
+    std::string current;
+    for (unsigned char c : raw) {
+        if (std::isalnum(c)) current.push_back(static_cast<char>(c));
+        else if (c >= 128) { if (!current.empty()) { words.push_back(current); current.clear(); } }
+        else {
+            if (!current.empty()) { words.push_back(current); current.clear(); }
+            if (std::ispunct(c)) words.emplace_back(1, static_cast<char>(c));
+        }
+    }
+    if (!current.empty()) words.push_back(current);
+
+    for (const std::string &word : words) {
+        if (cursor >= static_cast<size_t>(MAX_TOKENS - 1)) break;
+        if (vocab.find(word) != vocab.end()) {
+            ids[cursor] = lookup(word); mask[cursor++] = 1;
+            continue;
+        }
+        // BERT WordPiece greedy longest-match-first; continuation pieces use ##.
+        size_t start = 0;
+        std::vector<int64_t> pieces;
+        bool failed = false;
+        while (start < word.size()) {
+            size_t end = word.size();
+            int64_t found_id = -1;
+            while (end > start) {
+                std::string piece = word.substr(start, end - start);
+                if (start > 0) piece = "##" + piece;
+                auto it = vocab.find(piece);
+                if (it != vocab.end()) { found_id = it->second; break; }
+                --end;
+            }
+            if (found_id < 0) { failed = true; break; }
+            pieces.push_back(found_id);
+            start = end;
+        }
+        if (failed) pieces.assign(1, unk_id);
+        for (int64_t piece_id : pieces) {
+            if (cursor >= static_cast<size_t>(MAX_TOKENS - 1)) break;
+            ids[cursor] = piece_id; mask[cursor++] = 1;
+        }
+    }
+    if (cursor < static_cast<size_t>(MAX_TOKENS)) { ids[cursor] = sep_id; mask[cursor] = 1; }
+    return ids;
+}
+
+Dictionary ToxicDetector::rule_result(const String &text) const {
+    const std::string normalized = normalize_for_rules(text);
+    const std::vector<std::string> profanity = {
+        "fuck", "shit", "bitch", "asshole", "bastard", "motherfucker",
+        "cunt", "dickhead", "dick", "piss off"
+    };
+    const std::vector<std::string> abusive = {
+        "fuck you", "shut the fuck up", "go fuck yourself", "kill yourself",
+        "you are worthless", "you are disgusting"
+    };
+    const bool profanity_hit = has_any(normalized, profanity) || has_any(normalized, abusive);
+    Dictionary result;
+    result["blocked"] = profanity_hit;
+    result["category"] = profanity_hit ? String("profanity_or_abuse") : String("none");
+    result["reason"] = profanity_hit ? String("Message contains a prohibited expression.") : String("No hard-block rule matched.");
+    result["toxicity_score"] = profanity_hit ? 1.0 : 0.0;
+    result["model_used"] = false;
+    result["model_loaded"] = model_loaded;
+    result["scores"] = Dictionary();
+    return result;
+}
+
+Error ToxicDetector::load_model(const String &model_path, const String &vocab_path) {
+    unload_model();
+#ifndef TOXIC_DETECTOR_WITH_ONNXRUNTIME
+    (void)model_path; (void)vocab_path;
+    UtilityFunctions::push_error("ToxicDetector was built without ONNX Runtime. Rebuild with ONNXRUNTIME_DIR configured.");
     return ERR_UNAVAILABLE;
+#else
+    String actual_vocab_path = vocab_path;
+    if (actual_vocab_path.is_empty()) actual_vocab_path = "res://models/vocab.txt";
+    Ref<FileAccess> vocab_file = FileAccess::open(actual_vocab_path, FileAccess::READ);
+    if (vocab_file.is_null()) {
+        UtilityFunctions::push_error("ToxicDetector: cannot open vocab file: ", actual_vocab_path);
+        return ERR_FILE_NOT_FOUND;
+    }
+    const String vocab_text = vocab_file->get_as_text();
+    PackedStringArray lines = vocab_text.split("\n", false);
+    vocab.clear();
+    for (int64_t i = 0; i < lines.size(); ++i) {
+        std::string token = to_std(lines[i]);
+        if (!token.empty() && token.back() == '\r') token.pop_back();
+        vocab[token] = i;
+    }
+    if (vocab.find("[CLS]") == vocab.end() || vocab.find("[SEP]") == vocab.end() || vocab.find("[UNK]") == vocab.end()) {
+        vocab.clear();
+        UtilityFunctions::push_error("ToxicDetector: vocab.txt is not a compatible BERT WordPiece vocabulary.");
+        return ERR_INVALID_DATA;
+    }
+
+    Ref<FileAccess> model_file = FileAccess::open(model_path, FileAccess::READ);
+    if (model_file.is_null()) {
+        UtilityFunctions::push_error("ToxicDetector: cannot open ONNX model: ", model_path);
+        vocab.clear();
+        return ERR_FILE_NOT_FOUND;
+    }
+    PackedByteArray model_bytes = model_file->get_buffer(model_file->get_length());
+    if (model_bytes.is_empty()) return ERR_INVALID_DATA;
+
+    try {
+        ort_env = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_WARNING, "GodotToxicDetector");
+        session_options.SetIntraOpNumThreads(2);
+        session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+        session = std::make_unique<Ort::Session>(*ort_env, model_bytes.ptr(), static_cast<size_t>(model_bytes.size()), session_options);
+        if (session->GetInputCount() < 2 || session->GetOutputCount() < 1) {
+            session.reset(); ort_env.reset(); vocab.clear();
+            return ERR_INVALID_DATA;
+        }
+        model_loaded = true;
+        return OK;
+    } catch (const Ort::Exception &e) {
+        UtilityFunctions::push_error("ToxicDetector ONNX load failed: ", e.what());
+        session.reset(); ort_env.reset(); vocab.clear();
+        return ERR_CANT_OPEN;
+    }
+#endif
 }
 
 void ToxicDetector::unload_model() {
+#ifdef TOXIC_DETECTOR_WITH_ONNXRUNTIME
+    session.reset();
+    ort_env.reset();
+#endif
+    vocab.clear();
     model_loaded = false;
-    model_path = String();
 }
 
-bool ToxicDetector::is_model_loaded() const {
-    return model_loaded;
+bool ToxicDetector::is_model_loaded() const { return model_loaded; }
+
+void ToxicDetector::set_thresholds(const Dictionary &t) {
+    auto set = [&t](const char *key, float &value) {
+        if (t.has(key)) value = std::clamp(static_cast<float>(t[key]), 0.0f, 1.0f);
+    };
+    set("toxicity", toxicity_threshold); set("severe_toxicity", severe_toxicity_threshold);
+    set("obscene", obscene_threshold); set("threat", threat_threshold);
+    set("insult", insult_threshold); set("identity_attack", identity_attack_threshold);
+    set("sexual_explicit", sexual_explicit_threshold);
 }
 
-Dictionary ToxicDetector::analyze(const String &p_text) const {
-    Dictionary result;
-    const std::string normalized = normalize_text(p_text);
+Dictionary ToxicDetector::get_thresholds() const {
+    Dictionary d;
+    d["toxicity"] = toxicity_threshold; d["severe_toxicity"] = severe_toxicity_threshold;
+    d["obscene"] = obscene_threshold; d["threat"] = threat_threshold;
+    d["insult"] = insult_threshold; d["identity_attack"] = identity_attack_threshold;
+    d["sexual_explicit"] = sexual_explicit_threshold;
+    return d;
+}
 
-    // Starter hard-block rules. This is a seed list, not a complete profanity
-    // lexicon. Expand carefully and add regression tests before shipping.
-    const std::vector<std::string> direct_profanity = {
-        "fuck", "shit", "bitch", "asshole", "bastard", "motherfucker",
-        "cunt", "dickhead"
-    };
-    const std::vector<std::string> abusive_phrases = {
-        "fuckyou", "shutthefuckup", "go fuck yourself",
-        "goawayanddie", "kill yourself"
-    };
-
-    bool blocked = contains_any(normalized, direct_profanity) ||
-                   contains_any(normalized, abusive_phrases);
-
-    String category = blocked ? String("profanity") : String("none");
-    String reason = blocked
-        ? String("Message contains a prohibited expression.")
-        : String("No starter hard-block rule matched.");
-
-    result["blocked"] = blocked;
-    result["category"] = category;
-    result["reason"] = reason;
-    result["toxicity_score"] = blocked ? 1.0 : 0.0;
-    result["model_used"] = false;
-    result["model_loaded"] = model_loaded;
+Dictionary ToxicDetector::analyze(const String &text) const {
+    Dictionary result = rule_result(text);
+    if (bool(result["blocked"])) return result;
+#ifndef TOXIC_DETECTOR_WITH_ONNXRUNTIME
     return result;
+#else
+    if (!model_loaded || !session) return result;
+    std::vector<int64_t> mask;
+    std::vector<int64_t> ids = tokenize_to_ids(text, mask);
+    const std::array<int64_t, 2> shape = {1, MAX_TOKENS};
+    Ort::MemoryInfo memory_info = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+    Ort::Value input_ids = Ort::Value::CreateTensor<int64_t>(memory_info, ids.data(), ids.size(), shape.data(), shape.size());
+    Ort::Value attention = Ort::Value::CreateTensor<int64_t>(memory_info, mask.data(), mask.size(), shape.data(), shape.size());
+    const char *input_names[] = {"input_ids", "attention_mask"};
+    const char *output_names[] = {"logits"};
+    try {
+        Ort::Value input_tensors[2] = {std::move(input_ids), std::move(attention)};
+        auto outputs = session->Run(Ort::RunOptions{nullptr}, input_names, input_tensors, 2, output_names, 1);
+        if (outputs.empty() || !outputs[0].IsTensor()) return result;
+        auto info = outputs[0].GetTensorTypeAndShapeInfo();
+        if (info.GetElementCount() != 7 || info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) return result;
+        const float *logits = outputs[0].GetTensorData<float>();
+        Dictionary scores;
+        float values[7];
+        for (int i = 0; i < 7; ++i) {
+            const float x = std::max(-30.0f, std::min(30.0f, logits[i]));
+            values[i] = 1.0f / (1.0f + std::exp(-x));
+            scores[String(LABELS[i])] = values[i];
+        }
+        bool blocked = values[1] >= severe_toxicity_threshold || values[2] >= obscene_threshold ||
+            values[3] >= threat_threshold || values[4] >= insult_threshold ||
+            values[5] >= identity_attack_threshold || values[6] >= sexual_explicit_threshold ||
+            values[0] >= toxicity_threshold;
+        int top = 0;
+        for (int i = 1; i < 7; ++i) if (values[i] > values[top]) top = i;
+        result["blocked"] = blocked;
+        result["category"] = String(LABELS[top]);
+        result["reason"] = blocked ? String("ONNX moderation threshold exceeded.") : String("All model scores are below configured thresholds.");
+        result["toxicity_score"] = values[0];
+        result["scores"] = scores;
+        result["model_used"] = true;
+        result["model_loaded"] = true;
+        return result;
+    } catch (const Ort::Exception &e) {
+        UtilityFunctions::push_error("ToxicDetector inference failed: ", e.what());
+        result["inference_error"] = String(e.what());
+        return result;
+    }
+#endif
 }
 
 } // namespace godot
