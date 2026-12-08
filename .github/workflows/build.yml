@@ -110,9 +110,13 @@ jobs:
             bin/android/*
             thirdparty/onnxruntime/android/${{ matrix.abi }}/libonnxruntime.so
 
-  ios-device:
-    name: iOS device ARM64 (static archive)
+  ios:
+    name: iOS ${{ matrix.target }} (device + simulator)
     runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [template_debug, template_release]
     steps:
       - uses: actions/checkout@v4
       - name: Fetch Godot 4.5 C++ bindings
@@ -122,9 +126,27 @@ jobs:
           python-version: "3.11"
       - name: Install SCons
         run: python -m pip install --upgrade scons
-      - name: Build iOS ARM64 static archive
-        run: scons platform=ios target=template_release arch=arm64 with_onnxruntime=0
+      - name: Build iOS device ARM64
+        run: scons platform=ios target=${{ matrix.target }} arch=arm64 with_onnxruntime=0
+      - name: Build universal iOS simulator (ARM64 + x86_64)
+        run: scons platform=ios target=${{ matrix.target }} arch=universal ios_simulator=yes with_onnxruntime=0
+      - name: Assemble and validate XCFramework
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEVICE="bin/ios/libtoxic_detector.ios.${{ matrix.target }}.arm64.a"
+          SIMULATOR="bin/ios/libtoxic_detector.ios.${{ matrix.target }}.universal.simulator.a"
+          FRAMEWORK="bin/ios/libtoxic_detector.ios.${{ matrix.target }}.xcframework"
+          test -f "$DEVICE"
+          test -f "$SIMULATOR"
+          xcrun lipo -info "$DEVICE"
+          xcrun lipo -info "$SIMULATOR"
+          xcodebuild -create-xcframework \\
+            -library "$DEVICE" \\
+            -library "$SIMULATOR" \\
+            -output "$FRAMEWORK"
+          test -d "$FRAMEWORK"
       - uses: actions/upload-artifact@v4
         with:
-          name: toxic-detector-ios-arm64-rule-engine
-          path: bin/ios/*.a
+          name: toxic-detector-ios-${{ matrix.target }}-xcframework
+          path: bin/ios/libtoxic_detector.ios.${{ matrix.target }}.xcframework
