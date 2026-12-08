@@ -16,8 +16,11 @@ before enabling inference.
 - [x] Offline deterministic rule checks for direct profanity / abusive phrases
 - [x] Basic obfuscation normalization (e.g. `f**k`, `f.u.c.k`, common leetspeak)
 - [x] SCons build script and GDExtension manifest
-- [x] GitHub Actions Linux build + Android ARM64 build scaffold
-- [ ] ONNX Runtime inference (next milestone; requires verified model I/O contract)
+- [x] GitHub Actions Linux build
+- [x] Android build matrix for `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`
+- [x] iOS ARM64 static-archive compilation job (rule-only first stage)
+- [ ] Verified ONNX Runtime inference and tokenizer/model I/O contract
+- [ ] iOS ONNX Runtime linking, simulator slice, XCFramework, and device validation
 - [ ] Android/iOS runtime packaging and device tests
 - [ ] Full tokenizer implementation and multilingual support
 
@@ -83,11 +86,16 @@ Build a Linux release library:
 scons platform=linux target=template_release arch=x86_64
 ```
 
-Build Android ARM64 (run in an environment with Android SDK/NDK configured):
+Build Android (run in an environment with Android SDK/NDK configured). Supported architecture values are `arm64`, `arm32`, `x86_64`, and `x86_32`:
 
 ```bash
 scons platform=android target=template_release arch=arm64
+scons platform=android target=template_release arch=arm32
+scons platform=android target=template_release arch=x86_64
+scons platform=android target=template_release arch=x86_32
 ```
+
+The Android workflow downloads the matching ONNX Runtime library from the official Android AAR for each ABI. The iOS workflow currently builds a rule-only ARM64 static archive; see [`ios/README.md`](ios/README.md) for the remaining iOS inference and packaging work.
 
 Artifacts are written to `bin/`. The `.gdextension` manifest expects these names.
 
