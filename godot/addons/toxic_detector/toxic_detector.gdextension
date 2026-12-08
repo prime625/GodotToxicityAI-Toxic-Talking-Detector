@@ -18,3 +18,5 @@ macos.debug = "res://addons/toxic_detector/bin/libtoxic_detector.macos.arm64.dyl
 macos.release = "res://addons/toxic_detector/bin/libtoxic_detector.macos.arm64.dylib"
 windows.debug.x86_64 = "res://addons/toxic_detector/bin/toxic_detector.windows.x86_64.dll"
 windows.release.x86_64 = "res://addons/toxic_detector/bin/toxic_detector.windows.x86_64.dll"
+ios.debug = "res://addons/toxic_detector/bin/libtoxic_detector.ios.template_debug.xcframework"
+ios.release = "res://addons/toxic_detector/bin/libtoxic_detector.ios.template_release.xcframework"
