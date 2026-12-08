@@ -7,6 +7,9 @@ platform = ARGUMENTS.get("platform", "linux")
 target = ARGUMENTS.get("target", "template_debug")
 arch = ARGUMENTS.get("arch", "x86_64")
 ort_dir = Path(ARGUMENTS.get("onnxruntime_dir", "thirdparty/onnxruntime"))
+with_onnxruntime = ARGUMENTS.get("with_onnxruntime", "1") == "1"
+# Consume this project-specific option before invoking godot-cpp SCons.
+ARGUMENTS.pop("with_onnxruntime", None)
 
 # Fetch the Godot 4.5 C++ bindings automatically when the folder is absent.
 # This removes the need for users to manually initialize a Git submodule.
@@ -42,9 +45,18 @@ env = SConscript(
 )
 env.Append(CPPPATH=["src"], CXXFLAGS=["-std=c++17"])
 
-if ARGUMENTS.get("with_onnxruntime", "1") == "1":
+if with_onnxruntime:
     if platform == "android":
-        ort_lib = ort_dir / "android" / "arm64-v8a"
+        android_abi = {
+            "arm64": "arm64-v8a",
+            "arm32": "armeabi-v7a",
+            "x86_64": "x86_64",
+            "x86_32": "x86",
+        }.get(arch)
+        if not android_abi:
+            print("Unsupported Android architecture: " + arch)
+            Exit(1)
+        ort_lib = ort_dir / "android" / android_abi
         ort_include = ort_dir / "include"
     elif platform == "linux":
         ort_lib = ort_dir / "linux-x64" / "lib"
@@ -56,8 +68,9 @@ if ARGUMENTS.get("with_onnxruntime", "1") == "1":
     if not (ort_include / "onnxruntime_cxx_api.h").exists():
         print("ONNX Runtime headers not found under " + str(ort_include))
         Exit(1)
-    if not (ort_lib / "libonnxruntime.so").exists():
-        print("ONNX Runtime shared library not found under " + str(ort_lib))
+    ort_library = "libonnxruntime.dylib" if platform == "macos" else "libonnxruntime.so"
+    if not (ort_lib / ort_library).exists():
+        print("ONNX Runtime library not found: " + str(ort_lib / ort_library))
         Exit(1)
 
     env.Append(CPPPATH=[str(ort_include)], LIBPATH=[str(ort_lib)])
@@ -72,13 +85,19 @@ if platform == "windows":
     prefix, suffix = "", ".dll"
 elif platform == "macos":
     prefix, suffix = "lib", ".dylib"
+elif platform == "ios":
+    prefix, suffix = "lib", ".a"
 else:
     prefix, suffix = "lib", ".so"
 
 out_dir = Path("bin") / platform
 out_dir.mkdir(parents=True, exist_ok=True)
 name = f"{prefix}toxic_detector.{platform}.{arch}{suffix}"
-env.SharedLibrary(
-    target=str(out_dir / name),
-    source=["src/register_types.cpp", "src/toxic_detector.cpp"],
-)
+sources = ["src/register_types.cpp", "src/toxic_detector.cpp"]
+if platform == "ios":
+    # Godot iOS extensions are packaged as static archives. ONNX Runtime is
+    # deliberately disabled in this first iOS build; the archive validates
+    # the GDExtension code and will be linked with the iOS ORT framework later.
+    env.StaticLibrary(target=str(out_dir / name), source=sources)
+else:
+    env.SharedLibrary(target=str(out_dir / name), source=sources)
