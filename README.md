@@ -18,7 +18,7 @@ before enabling inference.
 - [x] SCons build script and GDExtension manifest
 - [x] GitHub Actions Linux build
 - [x] Android build matrix for `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`
-- [x] iOS ARM64 static-archive compilation job (rule-only first stage)
+- [x] iOS device ARM64 + universal simulator (ARM64/x86_64) XCFramework builds
 - [ ] Verified ONNX Runtime inference and tokenizer/model I/O contract
 - [ ] iOS ONNX Runtime linking, simulator slice, XCFramework, and device validation
 - [ ] Android/iOS runtime packaging and device tests
@@ -95,7 +95,7 @@ scons platform=android target=template_release arch=x86_64
 scons platform=android target=template_release arch=x86_32
 ```
 
-The Android workflow downloads the matching ONNX Runtime library from the official Android AAR for each ABI. The iOS workflow currently builds a rule-only ARM64 static archive; see [`ios/README.md`](ios/README.md) for the remaining iOS inference and packaging work.
+The Android workflow downloads the matching ONNX Runtime library from the official Android AAR for each ABI. The iOS workflow builds debug/release XCFrameworks for device ARM64 and simulator ARM64/x86_64. iOS ONNX Runtime inference is still pending; see [`ios/README.md`](ios/README.md).
 
 Artifacts are written to `bin/`. The `.gdextension` manifest expects these names.
 
