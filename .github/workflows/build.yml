@@ -26,6 +26,7 @@ jobs:
         env:
           ORT_VERSION: 1.32.0
         run: |
+          set -euo pipefail
           mkdir -p thirdparty/onnxruntime
           curl -L --fail "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-${ORT_VERSION}.tgz" -o /tmp/ort.tgz
           mkdir -p /tmp/ort && tar -xzf /tmp/ort.tgz -C /tmp/ort
@@ -42,9 +43,21 @@ jobs:
             bin/linux/*
             thirdparty/onnxruntime/linux-x64/lib/libonnxruntime.so*
 
-  android-arm64:
-    name: Android ARM64 + ONNX Runtime
+  android:
+    name: Android ${{ matrix.abi }}
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            abi: arm64-v8a
+          - arch: arm32
+            abi: armeabi-v7a
+          - arch: x86_64
+            abi: x86_64
+          - arch: x86_32
+            abi: x86
     steps:
       - uses: actions/checkout@v4
       - name: Fetch Godot 4.5 C++ bindings
@@ -57,7 +70,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Configure Android SDK and install required packages
+      - name: Configure Android SDK and install NDK
         shell: bash
         run: |
           set -euo pipefail
@@ -66,19 +79,14 @@ jobs:
           if [ ! -x "$SDKMANAGER" ]; then
             SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
           fi
-          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
-            echo "Android sdkmanager was not found under $SDK_ROOT"
-            exit 1
-          fi
+          test -x "$SDKMANAGER"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          # Godot's Android toolchain detection is looking for this exact NDK.
           NDK_VERSION="28.1.13356709"
           "$SDKMANAGER" "platform-tools" "platforms;android-35" "ndk;$NDK_VERSION"
           echo "ANDROID_NDK_ROOT=$SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
-          echo "$SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_PATH"
           test -x "$SDK_ROOT/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
       - name: Install build tools
         run: sudo apt-get update && sudo apt-get install -y build-essential scons curl unzip
@@ -86,19 +94,37 @@ jobs:
         env:
           ORT_VERSION: 1.32.0
         run: |
-          mkdir -p /tmp/ort thirdparty/onnxruntime/include thirdparty/onnxruntime/android/arm64-v8a
+          set -euo pipefail
+          mkdir -p /tmp/ort thirdparty/onnxruntime/include "thirdparty/onnxruntime/android/${{ matrix.abi }}"
           curl -L --fail "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${ORT_VERSION}/onnxruntime-android-${ORT_VERSION}.aar" -o /tmp/ort/ort.aar
           unzip -q /tmp/ort/ort.aar -d /tmp/ort/unpacked
           cp -a /tmp/ort/unpacked/headers/. thirdparty/onnxruntime/include/
-          cp /tmp/ort/unpacked/jni/arm64-v8a/libonnxruntime.so thirdparty/onnxruntime/android/arm64-v8a/
-      - name: Build Android ARM64
-        env:
-          ANDROID_NDK_ROOT: ${{ env.ANDROID_NDK_ROOT }}
-          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_HOME }}
-        run: scons platform=android target=template_release arch=arm64 with_onnxruntime=1
+          test -f "/tmp/ort/unpacked/jni/${{ matrix.abi }}/libonnxruntime.so"
+          cp "/tmp/ort/unpacked/jni/${{ matrix.abi }}/libonnxruntime.so" "thirdparty/onnxruntime/android/${{ matrix.abi }}/"
+      - name: Build Android ${{ matrix.abi }}
+        run: scons platform=android target=template_release arch=${{ matrix.arch }} with_onnxruntime=1
       - uses: actions/upload-artifact@v4
         with:
-          name: toxic-detector-android-arm64
+          name: toxic-detector-android-${{ matrix.abi }}
           path: |
             bin/android/*
-            thirdparty/onnxruntime/android/arm64-v8a/libonnxruntime.so
+            thirdparty/onnxruntime/android/${{ matrix.abi }}/libonnxruntime.so
+
+  ios-device:
+    name: iOS device ARM64 (static archive)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch Godot 4.5 C++ bindings
+        run: git clone --depth 1 --branch godot-4.5-stable https://github.com/godotengine/godot-cpp.git godot-cpp
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install SCons
+        run: python -m pip install --upgrade scons
+      - name: Build iOS ARM64 static archive
+        run: scons platform=ios target=template_release arch=arm64 with_onnxruntime=0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: toxic-detector-ios-arm64-rule-engine
+          path: bin/ios/*.a
