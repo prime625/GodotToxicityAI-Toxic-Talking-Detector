@@ -6,49 +6,74 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   linux:
-    name: Linux x86_64
+    name: Linux x86_64 + ONNX Runtime
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
+      - name: Fetch Godot 4.5 C++ bindings
+        run: git clone --depth 1 --branch godot-4.5-stable https://github.com/godotengine/godot-cpp.git godot-cpp
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y build-essential scons curl unzip
+      - name: Download ONNX Runtime
+        env:
+          ORT_VERSION: 1.32.0
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential scons
-      - name: Build
-        run: scons platform=linux target=template_release arch=x86_64
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+          mkdir -p thirdparty/onnxruntime
+          curl -L --fail "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-${ORT_VERSION}.tgz" -o /tmp/ort.tgz
+          mkdir -p /tmp/ort && tar -xzf /tmp/ort.tgz -C /tmp/ort
+          ORT_ROOT="$(find /tmp/ort -mindepth 1 -maxdepth 1 -type d | head -1)"
+          cp -a "$ORT_ROOT/include" thirdparty/onnxruntime/
+          mkdir -p thirdparty/onnxruntime/linux-x64
+          cp -a "$ORT_ROOT/lib" thirdparty/onnxruntime/linux-x64/
+      - name: Build extension
+        run: scons platform=linux target=template_release arch=x86_64 with_onnxruntime=1
+      - uses: actions/upload-artifact@v4
         with:
           name: toxic-detector-linux-x86_64
-          path: bin/
+          path: |
+            bin/linux/*
+            thirdparty/onnxruntime/linux-x64/lib/libonnxruntime.so*
 
   android-arm64:
-    name: Android ARM64
+    name: Android ARM64 + ONNX Runtime
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
+      - name: Fetch Godot 4.5 C++ bindings
+        run: git clone --depth 1 --branch godot-4.5-stable https://github.com/godotengine/godot-cpp.git godot-cpp
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - uses: android-actions/setup-android@v3
-      - name: Install SCons
-        run: python -m pip install scons
-      - name: Build
-        env:
-          ANDROID_HOME: ${{ env.ANDROID_HOME }}
+      - name: Install Android NDK
         run: |
-          scons platform=android target=template_release arch=arm64
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+          sdkmanager "platform-tools" "platforms;android-35" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y build-essential scons curl unzip
+      - name: Download ONNX Runtime Android AAR
+        env:
+          ORT_VERSION: 1.32.0
+        run: |
+          mkdir -p /tmp/ort thirdparty/onnxruntime/include thirdparty/onnxruntime/android/arm64-v8a
+          curl -L --fail "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${ORT_VERSION}/onnxruntime-android-${ORT_VERSION}.aar" -o /tmp/ort/ort.aar
+          unzip -q /tmp/ort/ort.aar -d /tmp/ort/unpacked
+          cp -a /tmp/ort/unpacked/headers/. thirdparty/onnxruntime/include/
+          cp /tmp/ort/unpacked/jni/arm64-v8a/libonnxruntime.so thirdparty/onnxruntime/android/arm64-v8a/
+      - name: Build Android ARM64
+        run: scons platform=android target=template_release arch=arm64 with_onnxruntime=1
+      - uses: actions/upload-artifact@v4
         with:
           name: toxic-detector-android-arm64
-          path: bin/
+          path: |
+            bin/android/*
+            thirdparty/onnxruntime/android/arm64-v8a/libonnxruntime.so
