@@ -137,19 +137,24 @@ jobs:
           DEVICE="bin/ios/libtoxic_detector.ios.${{ matrix.target }}.a"
           SIMULATOR="bin/ios/libtoxic_detector.ios.${{ matrix.target }}.simulator.a"
           FRAMEWORK="bin/ios/libtoxic_detector.ios.${{ matrix.target }}.xcframework"
-          echo "Produced iOS archives (project and dependency directories):"
-          find . -type f -name '*toxic_detector*.a' -print
-          echo "Expected device archive: $DEVICE"
-          echo "Expected simulator archive: $SIMULATOR"
+
+          echo "Produced iOS archives:"
+          find bin/ios -maxdepth 1 -type f -name '*.a' -print
+
           test -f "$DEVICE" || { echo "Missing device archive: $DEVICE"; exit 1; }
           test -f "$SIMULATOR" || { echo "Missing simulator archive: $SIMULATOR"; exit 1; }
+
+          echo "Device archive:"
           xcrun lipo -info "$DEVICE"
+          echo "Simulator archive:"
           xcrun lipo -info "$SIMULATOR"
+
           rm -rf "$FRAMEWORK"
-          xcodebuild -create-xcframework \\
-            -library "$DEVICE" \\
-            -library "$SIMULATOR" \\
+          xcodebuild -create-xcframework \
+            -library "$DEVICE" \
+            -library "$SIMULATOR" \
             -output "$FRAMEWORK"
+
           test -d "$FRAMEWORK"
       - uses: actions/upload-artifact@v4
         with:
