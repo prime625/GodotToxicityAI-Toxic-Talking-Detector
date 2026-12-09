@@ -110,8 +110,55 @@ jobs:
             bin/android/*
             thirdparty/onnxruntime/android/${{ matrix.abi }}/libonnxruntime.so
 
+  ios-onnxruntime:
+    name: Build ONNX Runtime iOS XCFramework
+    runs-on: macos-15
+    steps:
+      - name: Fetch ONNX Runtime v1.32.0 source
+        run: git clone --depth 1 --branch v1.32.0 --recurse-submodules https://github.com/microsoft/onnxruntime.git /tmp/onnxruntime
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build official static iOS XCFramework
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > /tmp/ios-build-settings.json <<'JSON'
+          {
+            "build_osx_archs": {
+              "iphoneos": ["arm64"],
+              "iphonesimulator": ["arm64", "x86_64"]
+            },
+            "build_params": {
+              "base": [
+                "--parallel",
+                "--use_xcode",
+                "--build_apple_framework",
+                "--skip_tests",
+                "--cmake_extra_defines=onnxruntime_BUILD_UNIT_TESTS=OFF"
+              ],
+              "iphoneos": ["--ios", "--apple_deploy_target=15.1"],
+              "iphonesimulator": ["--ios", "--apple_deploy_target=15.1"]
+            }
+          }
+          JSON
+          python /tmp/onnxruntime/tools/ci_build/github/apple/build_apple_framework.py \
+            --config Release \
+            --build_dir /tmp/onnxruntime-ios-build \
+            /tmp/ios-build-settings.json
+          test -d /tmp/onnxruntime-ios-build/framework_out/onnxruntime.xcframework
+          test -f /tmp/onnxruntime-ios-build/framework_out/Headers/onnxruntime_cxx_api.h
+      - uses: actions/upload-artifact@v4
+        with:
+          name: onnxruntime-ios-1.32.0
+          path: |
+            /tmp/onnxruntime-ios-build/framework_out/onnxruntime.xcframework
+            /tmp/onnxruntime-ios-build/framework_out/Headers
+            /tmp/onnxruntime-ios-build/framework_out/LICENSE
+
   ios:
     name: iOS ${{ matrix.target }} (device + simulator)
+    needs: ios-onnxruntime
     runs-on: macos-15
     strategy:
       fail-fast: false
@@ -119,6 +166,17 @@ jobs:
         target: [template_debug, template_release]
     steps:
       - uses: actions/checkout@v4
+      - name: Download ONNX Runtime iOS XCFramework
+        uses: actions/download-artifact@v4
+        with:
+          name: onnxruntime-ios-1.32.0
+          path: thirdparty/onnxruntime/ios
+      - name: Verify ONNX Runtime iOS slices
+        run: |
+          set -euo pipefail
+          test -f thirdparty/onnxruntime/ios/Headers/onnxruntime_cxx_api.h
+          test -f thirdparty/onnxruntime/ios/onnxruntime.xcframework/ios-arm64/onnxruntime.framework/onnxruntime
+          test -f thirdparty/onnxruntime/ios/onnxruntime.xcframework/ios-arm64_x86_64-simulator/onnxruntime.framework/onnxruntime
       - name: Fetch Godot 4.5 C++ bindings
         run: git clone --depth 1 --branch godot-4.5-stable https://github.com/godotengine/godot-cpp.git godot-cpp
       - uses: actions/setup-python@v5
@@ -127,9 +185,9 @@ jobs:
       - name: Install SCons
         run: python -m pip install --upgrade scons
       - name: Build iOS device ARM64
-        run: scons platform=ios target=${{ matrix.target }} arch=arm64 ios_simulator=no with_onnxruntime=0
+        run: scons platform=ios target=${{ matrix.target }} arch=arm64 ios_simulator=no with_onnxruntime=1
       - name: Build universal iOS simulator (ARM64 + x86_64)
-        run: scons platform=ios target=${{ matrix.target }} arch=universal ios_simulator=yes with_onnxruntime=0
+        run: scons platform=ios target=${{ matrix.target }} arch=universal ios_simulator=yes with_onnxruntime=1
       - name: Assemble and validate XCFramework
         shell: bash
         run: |
