@@ -97,7 +97,7 @@ if platform == "ios":
         print("ERROR: iOS ONNX Runtime linking is not enabled in this milestone.")
         print("Use with_onnxruntime=0 until the iOS runtime package is added.")
         Exit(1)
-    env.StaticLibrary(target=str(out_dir / name), source=sources)
+    extension_target = env.StaticLibrary(target=str(out_dir / name), source=sources)
 else:
     if platform == "windows":
         prefix, suffix = "", ".dll"
@@ -106,4 +106,7 @@ else:
     else:
         prefix, suffix = "lib", ".so"
     name = f"{prefix}toxic_detector.{platform}.{arch}{suffix}"
-    env.SharedLibrary(target=str(out_dir / name), source=sources)
+    extension_target = env.SharedLibrary(target=str(out_dir / name), source=sources)
+
+# Ensure SCons builds this GDExtension, not only godot-cpp's own default target.
+Default(extension_target)
