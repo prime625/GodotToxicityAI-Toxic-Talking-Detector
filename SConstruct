@@ -89,8 +89,10 @@ if platform == "ios":
     # Godot 4.5 iOS GDExtensions are packaged as static XCFrameworks.
     # Build device arm64 and a universal simulator archive (arm64 + x86_64).
     ios_simulator = ARGUMENTS.get("ios_simulator", "no").lower() in ("yes", "true", "1")
+    # Godot's iOS XCFramework convention omits the architecture from the
+    # extension archive filename; the simulator archive has a .simulator suffix.
     simulator_suffix = ".simulator" if ios_simulator else ""
-    name = f"libtoxic_detector.ios.{target}.{arch}{simulator_suffix}.a"
+    name = f"libtoxic_detector.ios.{target}{simulator_suffix}.a"
     if with_onnxruntime:
         print("ERROR: iOS ONNX Runtime linking is not enabled in this milestone.")
         print("Use with_onnxruntime=0 until the iOS runtime package is added.")
