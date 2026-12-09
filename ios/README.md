@@ -16,3 +16,13 @@ link/merge the runtime into the final iOS application and verify real model
 inference before iOS runtime support is considered complete.
 
 Official build guide: https://onnxruntime.ai/docs/build/ios.html
+
+
+## Packaging status
+
+The current CI proves that the ONNX Runtime XCFramework can be built and that the
+GDExtension source compiles against its headers. The extension XCFramework is
+currently assembled from the GDExtension static archives alone. The ONNX Runtime
+XCFramework is not merged into that archive and must be linked by the final Godot
+iOS application/export template. Therefore a green CI build is not yet proof that
+an exported iOS app can load the extension or execute inference.
