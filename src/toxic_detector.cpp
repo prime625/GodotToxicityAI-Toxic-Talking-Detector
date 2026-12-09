@@ -286,10 +286,57 @@ Error ToxicDetector::load_model(const String &model_path, const String &vocab_pa
         session_options.SetIntraOpNumThreads(2);
         session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
         session = std::make_unique<Ort::Session>(*ort_env, model_bytes.ptr(), static_cast<size_t>(model_bytes.size()), session_options);
-        if (session->GetInputCount() < 2 || session->GetOutputCount() < 1) {
-            session.reset(); ort_env.reset(); vocab.clear();
+
+        // Validate the exact tensor contract before marking the model usable.
+        // The published model expects int64 input_ids + attention_mask and
+        // produces float32 logits with seven output classes.
+        if (session->GetInputCount() != 2 || session->GetOutputCount() != 1) {
+            UtilityFunctions::push_error("ToxicDetector: expected exactly two inputs and one output.");
+            session.reset(); ort_env.reset(); vocab.clear(); model_labels.clear();
             return ERR_INVALID_DATA;
         }
+
+        bool found_input_ids = false;
+        bool found_attention_mask = false;
+        Ort::AllocatorWithDefaultOptions name_allocator;
+        for (size_t i = 0; i < session->GetInputCount(); ++i) {
+            auto input_name = session->GetInputNameAllocated(i, name_allocator);
+            const std::string name = input_name.get();
+            if (name != "input_ids" && name != "attention_mask") {
+                UtilityFunctions::push_error("ToxicDetector: unexpected ONNX input: ", String::utf8(name.c_str()));
+                session.reset(); ort_env.reset(); vocab.clear(); model_labels.clear();
+                return ERR_INVALID_DATA;
+            }
+            found_input_ids = found_input_ids || name == "input_ids";
+            found_attention_mask = found_attention_mask || name == "attention_mask";
+
+            const auto input_info = session->GetInputTypeInfo(i).GetTensorTypeAndShapeInfo();
+            const auto input_shape = input_info.GetShape();
+            if (input_info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64 ||
+                input_shape.size() != 2 ||
+                (input_shape[0] > 0 && input_shape[0] != 1) ||
+                (input_shape[1] > 0 && input_shape[1] != MAX_TOKENS)) {
+                UtilityFunctions::push_error("ToxicDetector: ONNX input must be int64 [1, 128] or dynamic batch/sequence.");
+                session.reset(); ort_env.reset(); vocab.clear(); model_labels.clear();
+                return ERR_INVALID_DATA;
+            }
+        }
+
+        auto output_name = session->GetOutputNameAllocated(0, name_allocator);
+        const std::string output_name_string = output_name.get();
+        const auto output_info = session->GetOutputTypeInfo(0).GetTensorTypeAndShapeInfo();
+        const auto output_shape = output_info.GetShape();
+        if (!found_input_ids || !found_attention_mask ||
+            output_name_string != "logits" ||
+            output_info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
+            output_shape.size() != 2 ||
+            (output_shape[0] > 0 && output_shape[0] != 1) ||
+            output_shape[1] != 7) {
+            UtilityFunctions::push_error("ToxicDetector: ONNX output must be float32 logits [1, 7] and inputs must match the documented contract.");
+            session.reset(); ort_env.reset(); vocab.clear(); model_labels.clear();
+            return ERR_INVALID_DATA;
+        }
+
         model_loaded = true;
         return OK;
     } catch (const Ort::Exception &e) {
@@ -349,9 +396,19 @@ Dictionary ToxicDetector::analyze(const String &text) const {
     try {
         Ort::Value input_tensors[2] = {std::move(input_ids), std::move(attention)};
         auto outputs = session->Run(Ort::RunOptions{nullptr}, input_names, input_tensors, 2, output_names, 1);
-        if (outputs.empty() || !outputs[0].IsTensor()) return result;
+        if (outputs.empty() || !outputs[0].IsTensor()) {
+            result["inference_error"] = String("ONNX Runtime returned no tensor output.");
+            return result;
+        }
         auto info = outputs[0].GetTensorTypeAndShapeInfo();
-        if (info.GetElementCount() != 7 || info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) return result;
+        const auto output_shape = info.GetShape();
+        if (info.GetElementCount() != 7 ||
+            info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
+            output_shape.size() != 2 ||
+            output_shape[1] != 7) {
+            result["inference_error"] = String("ONNX output shape/type does not match float32 [1, 7] logits.");
+            return result;
+        }
         const float *logits = outputs[0].GetTensorData<float>();
         if (model_labels.size() != 7) {
             result["inference_error"] = String("Model label metadata is not loaded.");
