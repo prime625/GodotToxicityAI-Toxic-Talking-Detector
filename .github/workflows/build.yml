@@ -137,8 +137,10 @@ jobs:
           DEVICE="bin/ios/libtoxic_detector.ios.${{ matrix.target }}.a"
           SIMULATOR="bin/ios/libtoxic_detector.ios.${{ matrix.target }}.simulator.a"
           FRAMEWORK="bin/ios/libtoxic_detector.ios.${{ matrix.target }}.xcframework"
-          echo "Produced iOS archives:"
-          find bin/ios -maxdepth 1 -type f -name '*.a' -print
+          echo "Produced iOS archives (project and dependency directories):"
+          find . -type f -name '*toxic_detector*.a' -print
+          echo "Expected device archive: $DEVICE"
+          echo "Expected simulator archive: $SIMULATOR"
           test -f "$DEVICE" || { echo "Missing device archive: $DEVICE"; exit 1; }
           test -f "$SIMULATOR" || { echo "Missing simulator archive: $SIMULATOR"; exit 1; }
           xcrun lipo -info "$DEVICE"
