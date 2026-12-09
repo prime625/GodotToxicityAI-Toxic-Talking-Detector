@@ -102,6 +102,8 @@ void ToxicDetector::_bind_methods() {
     ClassDB::bind_method(D_METHOD("analyze", "text"), &ToxicDetector::analyze);
     ClassDB::bind_method(D_METHOD("set_thresholds", "thresholds"), &ToxicDetector::set_thresholds);
     ClassDB::bind_method(D_METHOD("get_thresholds"), &ToxicDetector::get_thresholds);
+    ClassDB::bind_method(D_METHOD("set_fail_closed", "enabled"), &ToxicDetector::set_fail_closed);
+    ClassDB::bind_method(D_METHOD("is_fail_closed"), &ToxicDetector::is_fail_closed);
 }
 
 std::vector<int64_t> ToxicDetector::tokenize_to_ids(const String &text, std::vector<int64_t> &mask) const {
@@ -189,6 +191,7 @@ Dictionary ToxicDetector::rule_result(const String &text) const {
     result["toxicity_score"] = profanity_hit ? 1.0 : 0.0;
     result["model_used"] = false;
     result["model_loaded"] = model_loaded;
+    result["fail_closed"] = fail_closed;
     result["scores"] = Dictionary();
     return result;
 }
@@ -359,6 +362,14 @@ void ToxicDetector::unload_model() {
 
 bool ToxicDetector::is_model_loaded() const { return model_loaded; }
 
+void ToxicDetector::set_fail_closed(bool enabled) {
+    fail_closed = enabled;
+}
+
+bool ToxicDetector::is_fail_closed() const {
+    return fail_closed;
+}
+
 void ToxicDetector::set_thresholds(const Dictionary &t) {
     auto set = [&t](const char *key, float &value) {
         if (t.has(key)) value = std::clamp(static_cast<float>(t[key]), 0.0f, 1.0f);
@@ -382,9 +393,25 @@ Dictionary ToxicDetector::analyze(const String &text) const {
     Dictionary result = rule_result(text);
     if (bool(result["blocked"])) return result;
 #ifndef TOXIC_DETECTOR_WITH_ONNXRUNTIME
+    if (fail_closed) {
+        result["blocked"] = true;
+        result["category"] = String("model_unavailable");
+        result["reason"] = String("Fail-closed mode: this build has no ONNX Runtime support.");
+        result["model_used"] = false;
+        result["model_loaded"] = false;
+    }
     return result;
 #else
-    if (!model_loaded || !session) return result;
+    if (!model_loaded || !session) {
+        if (fail_closed) {
+            result["blocked"] = true;
+            result["category"] = String("model_unavailable");
+            result["reason"] = String("Fail-closed mode: the moderation model is not loaded.");
+        }
+        result["model_used"] = false;
+        result["model_loaded"] = false;
+        return result;
+    }
     std::vector<int64_t> mask;
     std::vector<int64_t> ids = tokenize_to_ids(text, mask);
     const std::array<int64_t, 2> shape = {1, MAX_TOKENS};
@@ -398,6 +425,11 @@ Dictionary ToxicDetector::analyze(const String &text) const {
         auto outputs = session->Run(Ort::RunOptions{nullptr}, input_names, input_tensors, 2, output_names, 1);
         if (outputs.empty() || !outputs[0].IsTensor()) {
             result["inference_error"] = String("ONNX Runtime returned no tensor output.");
+            if (fail_closed) {
+                result["blocked"] = true;
+                result["category"] = String("inference_error");
+                result["reason"] = String("Fail-closed mode: ONNX inference did not return a tensor.");
+            }
             return result;
         }
         auto info = outputs[0].GetTensorTypeAndShapeInfo();
@@ -407,11 +439,21 @@ Dictionary ToxicDetector::analyze(const String &text) const {
             output_shape.size() != 2 ||
             output_shape[1] != 7) {
             result["inference_error"] = String("ONNX output shape/type does not match float32 [1, 7] logits.");
+            if (fail_closed) {
+                result["blocked"] = true;
+                result["category"] = String("inference_error");
+                result["reason"] = String("Fail-closed mode: ONNX output validation failed.");
+            }
             return result;
         }
         const float *logits = outputs[0].GetTensorData<float>();
         if (model_labels.size() != 7) {
             result["inference_error"] = String("Model label metadata is not loaded.");
+            if (fail_closed) {
+                result["blocked"] = true;
+                result["category"] = String("inference_error");
+                result["reason"] = String("Fail-closed mode: model label metadata is unavailable.");
+            }
             return result;
         }
         Dictionary scores;
@@ -444,10 +486,16 @@ Dictionary ToxicDetector::analyze(const String &text) const {
         result["scores"] = scores;
         result["model_used"] = true;
         result["model_loaded"] = true;
+        result["fail_closed"] = fail_closed;
         return result;
     } catch (const Ort::Exception &e) {
         UtilityFunctions::push_error("ToxicDetector inference failed: ", e.what());
         result["inference_error"] = String(e.what());
+        if (fail_closed) {
+            result["blocked"] = true;
+            result["category"] = String("inference_error");
+            result["reason"] = String("Fail-closed mode: ONNX inference raised an exception.");
+        }
         return result;
     }
 #endif
