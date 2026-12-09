@@ -85,6 +85,13 @@ out_dir = Path("bin") / platform
 out_dir.mkdir(parents=True, exist_ok=True)
 sources = ["src/register_types.cpp", "src/toxic_detector.cpp"]
 
+# Godot/godot-cpp builds commonly disable C++ exceptions. ONNX Runtime's
+# C++ wrapper uses throw/catch in its headers and this extension also catches
+# Ort::Exception, so compile only our extension translation units with EH on.
+# Clone the environment to avoid changing godot-cpp's own build flags.
+extension_env = env.Clone()
+extension_env.Append(CXXFLAGS=["-fexceptions"])
+
 if platform == "ios":
     # Godot 4.5 iOS GDExtensions are packaged as static XCFrameworks.
     # Build device arm64 and a universal simulator archive (arm64 + x86_64).
@@ -97,7 +104,7 @@ if platform == "ios":
         print("ERROR: iOS ONNX Runtime linking is not enabled in this milestone.")
         print("Use with_onnxruntime=0 until the iOS runtime package is added.")
         Exit(1)
-    extension_target = env.StaticLibrary(target=str(out_dir / name), source=sources)
+    extension_target = extension_env.StaticLibrary(target=str(out_dir / name), source=sources)
 else:
     if platform == "windows":
         prefix, suffix = "", ".dll"
@@ -106,7 +113,7 @@ else:
     else:
         prefix, suffix = "lib", ".so"
     name = f"{prefix}toxic_detector.{platform}.{arch}{suffix}"
-    extension_target = env.SharedLibrary(target=str(out_dir / name), source=sources)
+    extension_target = extension_env.SharedLibrary(target=str(out_dir / name), source=sources)
 
 # Ensure SCons builds this GDExtension, not only godot-cpp's own default target.
 Default(extension_target)
