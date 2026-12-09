@@ -3,6 +3,8 @@
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
+#include <godot_cpp/variant/json.hpp>
+#include <godot_cpp/variant/array.hpp>
 
 #include <algorithm>
 #include <array>
@@ -15,7 +17,7 @@
 namespace godot {
 
 static const int64_t MAX_TOKENS = 128;
-static const char *LABELS[7] = {
+static const char *EXPECTED_LABELS[7] = {
     "toxicity", "severe_toxicity", "obscene", "threat",
     "insult", "identity_attack", "sexual_explicit"
 };
@@ -89,7 +91,12 @@ static bool has_any(const std::string &text, const std::vector<std::string> &ter
 }
 
 void ToxicDetector::_bind_methods() {
-    ClassDB::bind_method(D_METHOD("load_model", "model_path", "vocab_path"), &ToxicDetector::load_model, DEFVAL(String()));
+    ClassDB::bind_method(
+        D_METHOD("load_model", "model_path", "vocab_path", "label_order_path"),
+        &ToxicDetector::load_model,
+        DEFVAL(String()),
+        DEFVAL(String())
+    );
     ClassDB::bind_method(D_METHOD("unload_model"), &ToxicDetector::unload_model);
     ClassDB::bind_method(D_METHOD("is_model_loaded"), &ToxicDetector::is_model_loaded);
     ClassDB::bind_method(D_METHOD("analyze", "text"), &ToxicDetector::analyze);
@@ -186,7 +193,7 @@ Dictionary ToxicDetector::rule_result(const String &text) const {
     return result;
 }
 
-Error ToxicDetector::load_model(const String &model_path, const String &vocab_path) {
+Error ToxicDetector::load_model(const String &model_path, const String &vocab_path, const String &label_order_path) {
     unload_model();
 #ifndef TOXIC_DETECTOR_WITH_ONNXRUNTIME
     (void)model_path; (void)vocab_path;
@@ -214,6 +221,53 @@ Error ToxicDetector::load_model(const String &model_path, const String &vocab_pa
         return ERR_INVALID_DATA;
     }
 
+    // Never assume the ONNX output indices match a hard-coded label order.
+    // Hugging Face publishes label_order.json alongside this model.
+    String actual_label_path = label_order_path;
+    if (actual_label_path.is_empty()) actual_label_path = "res://models/label_order.json";
+    Ref<FileAccess> labels_file = FileAccess::open(actual_label_path, FileAccess::READ);
+    if (labels_file.is_null()) {
+        UtilityFunctions::push_error("ToxicDetector: cannot open label order file: ", actual_label_path);
+        vocab.clear();
+        return ERR_FILE_NOT_FOUND;
+    }
+    const Variant parsed_labels = JSON::parse_string(labels_file->get_as_text());
+    if (parsed_labels.get_type() != Variant::ARRAY) {
+        UtilityFunctions::push_error("ToxicDetector: label_order.json must contain a JSON array.");
+        vocab.clear();
+        return ERR_INVALID_DATA;
+    }
+    const Array labels_array = parsed_labels;
+    if (labels_array.size() != 7) {
+        UtilityFunctions::push_error("ToxicDetector: expected exactly seven model labels.");
+        vocab.clear();
+        return ERR_INVALID_DATA;
+    }
+    model_labels.clear();
+    std::unordered_map<std::string, bool> seen_labels;
+    for (int64_t i = 0; i < labels_array.size(); ++i) {
+        if (labels_array[i].get_type() != Variant::STRING) {
+            model_labels.clear();
+            vocab.clear();
+            UtilityFunctions::push_error("ToxicDetector: every model label must be a string.");
+            return ERR_INVALID_DATA;
+        }
+        const String label = labels_array[i];
+        const std::string label_utf8 = to_std(label);
+        bool known = false;
+        for (const char *expected : EXPECTED_LABELS) {
+            if (label_utf8 == expected) { known = true; break; }
+        }
+        if (!known || seen_labels[label_utf8]) {
+            model_labels.clear();
+            vocab.clear();
+            UtilityFunctions::push_error("ToxicDetector: label_order.json contains an unknown or duplicate label: ", label);
+            return ERR_INVALID_DATA;
+        }
+        seen_labels[label_utf8] = true;
+        model_labels.push_back(label);
+    }
+
     Ref<FileAccess> model_file = FileAccess::open(model_path, FileAccess::READ);
     if (model_file.is_null()) {
         UtilityFunctions::push_error("ToxicDetector: cannot open ONNX model: ", model_path);
@@ -221,7 +275,11 @@ Error ToxicDetector::load_model(const String &model_path, const String &vocab_pa
         return ERR_FILE_NOT_FOUND;
     }
     PackedByteArray model_bytes = model_file->get_buffer(model_file->get_length());
-    if (model_bytes.is_empty()) return ERR_INVALID_DATA;
+    if (model_bytes.is_empty()) {
+        vocab.clear();
+        model_labels.clear();
+        return ERR_INVALID_DATA;
+    }
 
     try {
         ort_env = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_WARNING, "GodotToxicDetector");
@@ -248,6 +306,7 @@ void ToxicDetector::unload_model() {
     ort_env.reset();
 #endif
     vocab.clear();
+    model_labels.clear();
     model_loaded = false;
 }
 
@@ -294,23 +353,37 @@ Dictionary ToxicDetector::analyze(const String &text) const {
         auto info = outputs[0].GetTensorTypeAndShapeInfo();
         if (info.GetElementCount() != 7 || info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) return result;
         const float *logits = outputs[0].GetTensorData<float>();
+        if (model_labels.size() != 7) {
+            result["inference_error"] = String("Model label metadata is not loaded.");
+            return result;
+        }
         Dictionary scores;
         float values[7];
+        bool blocked = false;
+        int top = 0;
+        int toxicity_index = -1;
+        auto threshold_for = [this](const String &label) -> float {
+            if (label == String("toxicity")) return toxicity_threshold;
+            if (label == String("severe_toxicity")) return severe_toxicity_threshold;
+            if (label == String("obscene")) return obscene_threshold;
+            if (label == String("threat")) return threat_threshold;
+            if (label == String("insult")) return insult_threshold;
+            if (label == String("identity_attack")) return identity_attack_threshold;
+            if (label == String("sexual_explicit")) return sexual_explicit_threshold;
+            return 1.0f;
+        };
         for (int i = 0; i < 7; ++i) {
             const float x = std::max(-30.0f, std::min(30.0f, logits[i]));
             values[i] = 1.0f / (1.0f + std::exp(-x));
-            scores[String(LABELS[i])] = values[i];
+            scores[model_labels[static_cast<size_t>(i)]] = values[i];
+            if (model_labels[static_cast<size_t>(i)] == String("toxicity")) toxicity_index = i;
+            if (values[i] >= threshold_for(model_labels[static_cast<size_t>(i)])) blocked = true;
+            if (values[i] > values[top]) top = i;
         }
-        bool blocked = values[1] >= severe_toxicity_threshold || values[2] >= obscene_threshold ||
-            values[3] >= threat_threshold || values[4] >= insult_threshold ||
-            values[5] >= identity_attack_threshold || values[6] >= sexual_explicit_threshold ||
-            values[0] >= toxicity_threshold;
-        int top = 0;
-        for (int i = 1; i < 7; ++i) if (values[i] > values[top]) top = i;
         result["blocked"] = blocked;
-        result["category"] = String(LABELS[top]);
+        result["category"] = model_labels[static_cast<size_t>(top)];
         result["reason"] = blocked ? String("ONNX moderation threshold exceeded.") : String("All model scores are below configured thresholds.");
-        result["toxicity_score"] = values[0];
+        result["toxicity_score"] = toxicity_index >= 0 ? values[toxicity_index] : 0.0f;
         result["scores"] = scores;
         result["model_used"] = true;
         result["model_loaded"] = true;
