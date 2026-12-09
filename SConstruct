@@ -61,6 +61,15 @@ if with_onnxruntime:
     elif platform == "linux":
         ort_lib = ort_dir / "linux-x64" / "lib"
         ort_include = ort_dir / "include"
+    elif platform == "ios":
+        ios_simulator = ARGUMENTS.get("ios_simulator", "no").lower() in ("yes", "true", "1")
+        ios_slice = "ios-arm64_x86_64-simulator" if ios_simulator else "ios-arm64"
+        ort_xcframework = ort_dir / "ios" / "onnxruntime.xcframework"
+        ort_framework = ort_xcframework / ios_slice / "onnxruntime.framework"
+        ort_include = ort_dir / "ios" / "Headers"
+        if not ort_framework.is_dir() or not (ort_framework / "onnxruntime").exists():
+            print("ONNX Runtime iOS framework slice is incomplete: " + str(ort_framework))
+            Exit(1)
     else:
         print("ONNX Runtime packaging is not configured for platform: " + platform)
         Exit(1)
@@ -68,16 +77,17 @@ if with_onnxruntime:
     if not (ort_include / "onnxruntime_cxx_api.h").exists():
         print("ONNX Runtime headers not found under " + str(ort_include))
         Exit(1)
-    ort_library = "libonnxruntime.dylib" if platform == "macos" else "libonnxruntime.so"
-    if not (ort_lib / ort_library).exists():
-        print("ONNX Runtime library not found: " + str(ort_lib / ort_library))
-        Exit(1)
 
-    env.Append(CPPPATH=[str(ort_include)], LIBPATH=[str(ort_lib)])
+    env.Append(CPPPATH=[str(ort_include)])
     env.Append(CPPDEFINES=["TOXIC_DETECTOR_WITH_ONNXRUNTIME"])
-    env.Append(LIBS=["onnxruntime"])
-    if platform == "linux":
-        env.Append(LINKFLAGS=["-Wl,-rpath,$ORIGIN"])
+    if platform in ("linux", "android"):
+        ort_library = "libonnxruntime.so"
+        if not (ort_lib / ort_library).exists():
+            print("ONNX Runtime library not found: " + str(ort_lib / ort_library))
+            Exit(1)
+        env.Append(LIBPATH=[str(ort_lib)], LIBS=["onnxruntime"])
+        if platform == "linux":
+            env.Append(LINKFLAGS=["-Wl,-rpath,$ORIGIN"])
 else:
     print("Building without ONNX Runtime: rule-only fallback")
 
@@ -100,10 +110,6 @@ if platform == "ios":
     # extension archive filename; the simulator archive has a .simulator suffix.
     simulator_suffix = ".simulator" if ios_simulator else ""
     name = f"libtoxic_detector.ios.{target}{simulator_suffix}.a"
-    if with_onnxruntime:
-        print("ERROR: iOS ONNX Runtime linking is not enabled in this milestone.")
-        print("Use with_onnxruntime=0 until the iOS runtime package is added.")
-        Exit(1)
     extension_target = extension_env.StaticLibrary(target=str(out_dir / name), source=sources)
 else:
     if platform == "windows":
