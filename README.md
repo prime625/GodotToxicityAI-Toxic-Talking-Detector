@@ -19,7 +19,8 @@ before enabling inference.
 - [x] GitHub Actions Linux build
 - [x] Android build matrix for `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`
 - [x] iOS device ARM64 + universal simulator (ARM64/x86_64) XCFramework builds
-- [x] Read and validate the model-provided seven-label output order\n- [ ] Verified ONNX Runtime inference and tokenizer/model I/O contract
+- [x] Read and validate the model-provided seven-label output order\n- [x] Python reference smoke test for the published ONNX model/tokenizer contract
+- [ ] Native GDExtension tokenizer parity and on-device inference verification
 - [ ] iOS ONNX Runtime linking, simulator slice, XCFramework, and device validation
 - [ ] Android/iOS runtime packaging and device tests
 - [ ] Full tokenizer implementation and multilingual support
@@ -95,7 +96,7 @@ scons platform=android target=template_release arch=x86_64
 scons platform=android target=template_release arch=x86_32
 ```
 
-The Android workflow downloads the matching ONNX Runtime library from the official Android AAR for each ABI. The iOS workflow builds debug/release XCFrameworks for device ARM64 and simulator ARM64/x86_64. iOS ONNX Runtime inference is still pending; see [`ios/README.md`](ios/README.md).
+The Android workflow downloads the matching ONNX Runtime library from the official Android AAR for each ABI. The iOS workflow builds debug/release XCFrameworks for device ARM64 and simulator ARM64/x86_64. iOS runtime packaging and final application linking still need verification; see [`ios/README.md`](ios/README.md).
 
 Artifacts are written to `bin/`. The `.gdextension` manifest expects these names.
 
@@ -148,15 +149,18 @@ where context is important.
 
 ## ONNX Runtime integration
 
-The project is structured to add ONNX Runtime, but does not claim model inference is
-already implemented. Before enabling it:
+The native code now creates ONNX Runtime sessions and performs multi-label inference.
+The model session validates its two int64 inputs and seven-logit output before use.
+The Linux CI also runs a Python reference smoke test against the published model and
+its official tokenizer. This does not yet prove that the native C++ tokenizer produces
+identical token IDs or that inference works on physical Android/iOS devices. Remaining work:
 
 1. Verify the exact model repository, license and immutable revision.
 2. Inspect ONNX input/output names, dimensions, data types and label ordering.
 3. Confirm tokenizer files, casing, truncation and special-token behavior.
-4. Add the matching ONNX Runtime headers and per-platform libraries.
-5. Implement inference and test against known reference examples.
-6. Package the model and tokenizer with the app, respecting their licenses.
+4. Compare native C++ token IDs against the official tokenizer on a regression corpus.
+5. Run the GDExtension itself in Godot and compare native scores against Python reference scores.
+6. Package ONNX Runtime and model assets correctly for Android/iOS exports and test on devices.
 
 Never assume that a model's filename or model-card description is enough to infer its
 tensor contract.
