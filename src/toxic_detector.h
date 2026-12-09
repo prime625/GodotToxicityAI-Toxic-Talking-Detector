@@ -24,6 +24,7 @@ protected:
 
 private:
     bool model_loaded = false;
+    bool fail_closed = false;
     float toxicity_threshold = 0.90f;
     float severe_toxicity_threshold = 0.65f;
     float obscene_threshold = 0.85f;
@@ -47,6 +48,8 @@ public:
     Error load_model(const String &model_path, const String &vocab_path = String(), const String &label_order_path = String());
     void unload_model();
     bool is_model_loaded() const;
+    void set_fail_closed(bool enabled);
+    bool is_fail_closed() const;
     Dictionary analyze(const String &text) const;
     void set_thresholds(const Dictionary &thresholds);
     Dictionary get_thresholds() const;
