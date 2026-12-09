@@ -1,25 +1,18 @@
-# iOS build status
+# iOS ONNX Runtime build status
 
-The iOS workflow builds Godot 4.5 GDExtension static libraries for:
+This milestone adds Microsoft's ONNX Runtime v1.32.0 static iOS XCFramework
+to CI and compiles the Godot extension with ONNX Runtime enabled for:
 
-- Physical iPhone/iPad devices: ARM64.
-- iOS Simulator: universal ARM64 + x86_64.
+- iOS device arm64
+- iOS Simulator arm64 + x86_64
 
-Both `template_debug` and `template_release` are assembled into XCFrameworks:
+The official ONNX Runtime build script creates the static framework from the
+v1.32.0 source release.
 
-- `libtoxic_detector.ios.template_debug.xcframework`
-- `libtoxic_detector.ios.template_release.xcframework`
+Important: this milestone validates the framework build and compiles the
+extension against its C++ API. The extension archive and ONNX Runtime static
+framework remain separate artifacts. A subsequent packaging milestone must
+link/merge the runtime into the final iOS application and verify real model
+inference before iOS runtime support is considered complete.
 
-The `.gdextension` manifest contains matching `ios.debug` and `ios.release`
-entries. Copy the generated XCFrameworks into
-`res://addons/toxic_detector/bin/` in the consuming Godot project.
-
-## Current inference status
-
-This iOS milestone builds and packages the native GDExtension and its existing
-rule-based moderation fallback. ONNX Runtime is intentionally disabled for iOS
-in this build. The iOS ONNX Runtime package and final link integration are a
-separate next step; do not treat `load_model()` as available on iOS yet.
-
-The XCFramework build uses Godot's supported `ios_simulator=yes` SCons option.
-The simulator slice is universal (ARM64 + x86_64); the device slice is ARM64.
+Official build guide: https://onnxruntime.ai/docs/build/ios.html
