@@ -19,7 +19,7 @@ before enabling inference.
 - [x] GitHub Actions Linux build
 - [x] Android build matrix for `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`
 - [x] iOS device ARM64 + universal simulator (ARM64/x86_64) XCFramework builds
-- [ ] Verified ONNX Runtime inference and tokenizer/model I/O contract
+- [x] Read and validate the model-provided seven-label output order\n- [ ] Verified ONNX Runtime inference and tokenizer/model I/O contract
 - [ ] iOS ONNX Runtime linking, simulator slice, XCFramework, and device validation
 - [ ] Android/iOS runtime packaging and device tests
 - [ ] Full tokenizer implementation and multilingual support
