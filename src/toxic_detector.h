@@ -24,6 +24,7 @@ protected:
 
 private:
     bool model_loaded = false;
+    bool fail_closed = false;
     float toxicity_threshold = 0.90f;
     float severe_toxicity_threshold = 0.65f;
     float obscene_threshold = 0.85f;
@@ -32,7 +33,6 @@ private:
     float identity_attack_threshold = 0.70f;
     float sexual_explicit_threshold = 0.85f;
     std::unordered_map<std::string, int64_t> vocab;
-    std::vector<String> model_labels;
 
 #ifdef TOXIC_DETECTOR_WITH_ONNXRUNTIME
     std::unique_ptr<Ort::Env> ort_env;
@@ -44,7 +44,14 @@ private:
     Dictionary rule_result(const String &text) const;
 
 public:
-    Error load_model(const String &model_path, const String &vocab_path = String(), const String &label_order_path = String());
+    // Must match the three-argument implementation and GDScript binding.
+    Error load_model(
+        const String &model_path,
+        const String &vocab_path = String(),
+        const String &label_order_path = String()
+    );
+    void set_fail_closed(bool enabled);
+    bool is_fail_closed() const;
     void unload_model();
     bool is_model_loaded() const;
     Dictionary analyze(const String &text) const;
