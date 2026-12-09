@@ -4,7 +4,7 @@ from pathlib import Path
 from urllib.request import urlopen
 
 REPO = "https://huggingface.co/bsgcasa/toxic-talking-detector/resolve/main/"
-FILES = ("model_int8.onnx", "vocab.txt", "label_order.json", "tokenizer_config.json", "special_tokens_map.json")
+FILES = ("model_int8.onnx", "vocab.txt", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "label_order.json")
 DEST = Path(__file__).resolve().parents[1] / "demo" / "models"
 DEST.mkdir(parents=True, exist_ok=True)
 for name in FILES:
