@@ -104,6 +104,7 @@ void ToxicDetector::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_thresholds"), &ToxicDetector::get_thresholds);
     ClassDB::bind_method(D_METHOD("set_fail_closed", "enabled"), &ToxicDetector::set_fail_closed);
     ClassDB::bind_method(D_METHOD("is_fail_closed"), &ToxicDetector::is_fail_closed);
+    ClassDB::bind_method(D_METHOD("debug_tokenize", "text"), &ToxicDetector::debug_tokenize);
 }
 
 std::vector<int64_t> ToxicDetector::tokenize_to_ids(const String &text, std::vector<int64_t> &mask) const {
@@ -368,6 +369,27 @@ void ToxicDetector::set_fail_closed(bool enabled) {
 
 bool ToxicDetector::is_fail_closed() const {
     return fail_closed;
+}
+
+
+// Diagnostic API for tokenizer parity tests. This does not run ONNX inference.
+Dictionary ToxicDetector::debug_tokenize(const String &text) const {
+    Dictionary result;
+    result["tokenizer_ready"] = !vocab.empty();
+    Array ids_array;
+    Array mask_array;
+    if (vocab.empty()) {
+        result["input_ids"] = ids_array;
+        result["attention_mask"] = mask_array;
+        return result;
+    }
+    std::vector<int64_t> mask;
+    const std::vector<int64_t> ids = tokenize_to_ids(text, mask);
+    for (int64_t value : ids) ids_array.append(value);
+    for (int64_t value : mask) mask_array.append(value);
+    result["input_ids"] = ids_array;
+    result["attention_mask"] = mask_array;
+    return result;
 }
 
 void ToxicDetector::set_thresholds(const Dictionary &t) {
