@@ -116,23 +116,82 @@ jobs:
             bin/android/*
             thirdparty/onnxruntime/android/${{ matrix.abi }}/libonnxruntime.so
 
-  ios-onnxruntime:
-    name: Build ONNX Runtime iOS XCFramework
+  ios-onnxruntime-device:
+    name: Build ONNX Runtime iOS device framework
     runs-on: macos-15
+    timeout-minutes: 240
     steps:
+      - name: Restore device build cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/onnxruntime-ios-device-build
+          key: ${{ runner.os }}-ort-ios-device-1.32.0-${{ hashFiles('.github/workflows/build.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-ort-ios-device-1.32.0-
       - name: Fetch ONNX Runtime v1.32.0 source
         run: git clone --depth 1 --branch v1.32.0 --recurse-submodules https://github.com/microsoft/onnxruntime.git /tmp/onnxruntime
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Build official static iOS XCFramework
+      - name: Build official static iOS device framework
         shell: bash
         run: |
           set -euo pipefail
-          cat > /tmp/ios-build-settings.json <<'JSON'
+          cat > /tmp/ios-device-build-settings.json <<'JSON'
           {
             "build_osx_archs": {
-              "iphoneos": ["arm64"],
+              "iphoneos": ["arm64"]
+            },
+            "build_params": {
+              "base": [
+                "--parallel",
+                "--use_xcode",
+                "--build_apple_framework",
+                "--skip_tests",
+                "--cmake_extra_defines=onnxruntime_BUILD_UNIT_TESTS=OFF"
+              ],
+              "iphoneos": ["--ios", "--apple_deploy_target=15.1"]
+            }
+          }
+          JSON
+          python /tmp/onnxruntime/tools/ci_build/github/apple/build_apple_framework.py \
+            --config Release \
+            --build_dir /tmp/onnxruntime-ios-device-build \
+            /tmp/ios-device-build-settings.json
+          test -f /tmp/onnxruntime-ios-device-build/framework_out/onnxruntime.xcframework/ios-arm64/onnxruntime.framework/onnxruntime
+          test -f /tmp/onnxruntime-ios-device-build/framework_out/Headers/onnxruntime_cxx_api.h
+      - uses: actions/upload-artifact@v4
+        with:
+          name: onnxruntime-ios-device-1.32.0
+          path: |
+            /tmp/onnxruntime-ios-device-build/framework_out/onnxruntime.xcframework
+            /tmp/onnxruntime-ios-device-build/framework_out/Headers
+            /tmp/onnxruntime-ios-device-build/framework_out/LICENSE
+
+  ios-onnxruntime-simulator:
+    name: Build ONNX Runtime iOS simulator framework
+    runs-on: macos-15
+    timeout-minutes: 240
+    steps:
+      - name: Restore simulator build cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/onnxruntime-ios-simulator-build
+          key: ${{ runner.os }}-ort-ios-simulator-1.32.0-${{ hashFiles('.github/workflows/build.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-ort-ios-simulator-1.32.0-
+      - name: Fetch ONNX Runtime v1.32.0 source
+        run: git clone --depth 1 --branch v1.32.0 --recurse-submodules https://github.com/microsoft/onnxruntime.git /tmp/onnxruntime
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build official static iOS simulator framework
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > /tmp/ios-simulator-build-settings.json <<'JSON'
+          {
+            "build_osx_archs": {
               "iphonesimulator": ["arm64", "x86_64"]
             },
             "build_params": {
@@ -143,24 +202,62 @@ jobs:
                 "--skip_tests",
                 "--cmake_extra_defines=onnxruntime_BUILD_UNIT_TESTS=OFF"
               ],
-              "iphoneos": ["--ios", "--apple_deploy_target=15.1"],
               "iphonesimulator": ["--ios", "--apple_deploy_target=15.1"]
             }
           }
           JSON
           python /tmp/onnxruntime/tools/ci_build/github/apple/build_apple_framework.py \
             --config Release \
-            --build_dir /tmp/onnxruntime-ios-build \
-            /tmp/ios-build-settings.json
-          test -d /tmp/onnxruntime-ios-build/framework_out/onnxruntime.xcframework
-          test -f /tmp/onnxruntime-ios-build/framework_out/Headers/onnxruntime_cxx_api.h
+            --build_dir /tmp/onnxruntime-ios-simulator-build \
+            /tmp/ios-simulator-build-settings.json
+          test -f /tmp/onnxruntime-ios-simulator-build/framework_out/onnxruntime.xcframework/ios-arm64_x86_64-simulator/onnxruntime.framework/onnxruntime
+          test -f /tmp/onnxruntime-ios-simulator-build/framework_out/Headers/onnxruntime_cxx_api.h
+      - uses: actions/upload-artifact@v4
+        with:
+          name: onnxruntime-ios-simulator-1.32.0
+          path: |
+            /tmp/onnxruntime-ios-simulator-build/framework_out/onnxruntime.xcframework
+            /tmp/onnxruntime-ios-simulator-build/framework_out/Headers
+            /tmp/onnxruntime-ios-simulator-build/framework_out/LICENSE
+
+  ios-onnxruntime:
+    name: Assemble ONNX Runtime iOS XCFramework
+    needs: [ios-onnxruntime-device, ios-onnxruntime-simulator]
+    runs-on: macos-15
+    steps:
+      - name: Download device framework
+        uses: actions/download-artifact@v4
+        with:
+          name: onnxruntime-ios-device-1.32.0
+          path: /tmp/ort-device
+      - name: Download simulator framework
+        uses: actions/download-artifact@v4
+        with:
+          name: onnxruntime-ios-simulator-1.32.0
+          path: /tmp/ort-simulator
+      - name: Assemble and validate official XCFramework
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEVICE_FRAMEWORK="/tmp/ort-device/onnxruntime.xcframework/ios-arm64/onnxruntime.framework"
+          SIMULATOR_FRAMEWORK="/tmp/ort-simulator/onnxruntime.xcframework/ios-arm64_x86_64-simulator/onnxruntime.framework"
+          test -f "$DEVICE_FRAMEWORK/onnxruntime"
+          test -f "$SIMULATOR_FRAMEWORK/onnxruntime"
+          mkdir -p thirdparty/onnxruntime/ios/Headers
+          cp -R /tmp/ort-device/Headers/. thirdparty/onnxruntime/ios/Headers/
+          xcodebuild -create-xcframework \
+            -framework "$DEVICE_FRAMEWORK" \
+            -framework "$SIMULATOR_FRAMEWORK" \
+            -output thirdparty/onnxruntime/ios/onnxruntime.xcframework
+          test -f thirdparty/onnxruntime/ios/Headers/onnxruntime_cxx_api.h
+          test -f thirdparty/onnxruntime/ios/onnxruntime.xcframework/ios-arm64/onnxruntime.framework/onnxruntime
+          test -f thirdparty/onnxruntime/ios/onnxruntime.xcframework/ios-arm64_x86_64-simulator/onnxruntime.framework/onnxruntime
       - uses: actions/upload-artifact@v4
         with:
           name: onnxruntime-ios-1.32.0
           path: |
-            /tmp/onnxruntime-ios-build/framework_out/onnxruntime.xcframework
-            /tmp/onnxruntime-ios-build/framework_out/Headers
-            /tmp/onnxruntime-ios-build/framework_out/LICENSE
+            thirdparty/onnxruntime/ios/onnxruntime.xcframework
+            thirdparty/onnxruntime/ios/Headers
 
   ios:
     name: iOS ${{ matrix.target }} (device + simulator)
