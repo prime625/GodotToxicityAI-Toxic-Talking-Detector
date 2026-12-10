@@ -1,0 +1,70 @@
+name: Native Tokenizer Parity Audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tokenizer-parity:
+    name: Compare native tokenizer with Hugging Face reference
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build and runtime tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential scons curl unzip
+          python -m pip install --upgrade "numpy<2" "onnxruntime==1.32.0" "transformers>=4.40,<5"
+
+      - name: Fetch Godot 4.5 C++ bindings
+        run: git clone --depth 1 --branch godot-4.5-stable https://github.com/godotengine/godot-cpp.git godot-cpp
+
+      - name: Download ONNX Runtime Linux package
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/ort thirdparty/onnxruntime
+          curl -L --fail https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz -o /tmp/ort.tgz
+          tar -xzf /tmp/ort.tgz -C /tmp/ort
+          ORT_ROOT="$(find /tmp/ort -mindepth 1 -maxdepth 1 -type d | head -1)"
+          cp -a "$ORT_ROOT/include" thirdparty/onnxruntime/
+          mkdir -p thirdparty/onnxruntime/linux-x64
+          cp -a "$ORT_ROOT/lib" thirdparty/onnxruntime/linux-x64/
+
+      - name: Download model and official tokenizer assets
+        run: python tools/download_model.py
+
+      - name: Generate reference tokenizer fixtures
+        run: python tools/generate_tokenizer_fixtures.py
+
+      - name: Build Linux GDExtension
+        run: scons platform=linux target=template_release arch=x86_64 with_onnxruntime=1
+
+      - name: Prepare isolated Godot test project
+        run: |
+          set -euo pipefail
+          mkdir -p demo/addons/toxic_detector/bin
+          cp godot/addons/toxic_detector/toxic_detector.gdextension demo/addons/toxic_detector/
+          cp bin/linux/libtoxic_detector.linux.x86_64.so demo/addons/toxic_detector/bin/
+          cp thirdparty/onnxruntime/linux-x64/lib/libonnxruntime.so* demo/addons/toxic_detector/bin/
+      
+      - name: Download Godot 4.5 headless executable
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/godot
+          curl -L --fail https://github.com/godotengine/godot/releases/download/4.5-stable/Godot_v4.5-stable_linux.x86_64.zip -o /tmp/godot.zip
+          unzip -q /tmp/godot.zip -d /tmp/godot
+          chmod +x /tmp/godot/Godot_v4.5-stable_linux.x86_64
+
+      - name: Run native tokenizer parity test
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/demo/addons/toxic_detector/bin
+        run: |
+          set -euo pipefail
+          /tmp/godot/Godot_v4.5-stable_linux.x86_64 \
+            --headless \
+            --path demo \
+            --script res://tests/tokenizer_parity.gd
