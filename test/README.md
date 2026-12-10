@@ -26,3 +26,22 @@ categories. Keep deterministic profanity rules separate from model scores.
 The diagnostic compares the full 128-element input ID and attention-mask
 arrays. It is expected that this test may expose differences in Unicode
 normalization or token splitting; fix those differences before claiming parity.
+
+
+## 0.4.5 — Automated native tokenizer parity audit
+
+The manually dispatched workflow `.github/workflows/tokenizer-parity.yml`
+downloads the model/tokenizer assets, generates reference fixtures with the
+official Hugging Face tokenizer, builds the Linux GDExtension, and runs the
+Godot test headlessly. It compares the complete 128-element `input_ids` and
+`attention_mask` arrays for each fixture.
+
+Run it from GitHub Actions using **Native Tokenizer Parity Audit → Run workflow**.
+This audit is intentionally separate from the cross-platform build workflow:
+it is a correctness test, not another platform compilation job.
+
+A failure means native tokenization differs from the reference and must be
+investigated; do not weaken or skip the comparison merely to obtain a green
+build. A pass establishes parity only for the included fixture corpus, not for
+all possible Unicode or adversarial inputs, and does not establish inference
+score parity or on-device runtime behavior.
