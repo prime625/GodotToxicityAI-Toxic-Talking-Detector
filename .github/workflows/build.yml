@@ -118,7 +118,7 @@ jobs:
 
   ios-onnxruntime-device:
     name: Build ONNX Runtime iOS device framework
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 240
     steps:
       - name: Restore device build cache
@@ -171,7 +171,7 @@ jobs:
   ios:
     name: iOS device ARM64 (${{ matrix.target }})
     needs: ios-onnxruntime-device
-    runs-on: macos-15
+    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
@@ -208,4 +208,3 @@ jobs:
         with:
           name: toxic-detector-ios-device-${{ matrix.target }}-arm64
           path: bin/ios/libtoxic_detector.ios.${{ matrix.target }}.a
-
