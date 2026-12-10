@@ -31,6 +31,18 @@ static String from_std(const std::string &s) {
     return String::utf8(s.c_str());
 }
 
+static std::string describe_tensor(const Ort::TensorTypeAndShapeInfo &info) {
+    std::ostringstream description;
+    description << "element_type=" << static_cast<int>(info.GetElementType()) << ", shape=[";
+    const auto shape = info.GetShape();
+    for (size_t i = 0; i < shape.size(); ++i) {
+        if (i) description << ", ";
+        description << shape[i];
+    }
+    description << "]";
+    return description.str();
+}
+
 static std::string lowercase_ascii(std::string s) {
     for (char &c : s) {
         const unsigned char u = static_cast<unsigned char>(c);
@@ -291,36 +303,57 @@ Error ToxicDetector::load_model(const String &model_path, const String &vocab_pa
         session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
         session = std::make_unique<Ort::Session>(*ort_env, model_bytes.ptr(), static_cast<size_t>(model_bytes.size()), session_options);
 
-        // Validate the exact tensor contract before marking the model usable.
-        // The published model expects int64 input_ids + attention_mask and
-        // produces float32 logits with seven output classes.
-        if (session->GetInputCount() != 2 || session->GetOutputCount() != 1) {
-            UtilityFunctions::push_error("ToxicDetector: expected exactly two inputs and one output.");
+        // Print the real ONNX tensor contract before validation. This makes
+        // model/export mismatches diagnosable without weakening runtime checks.
+        Ort::AllocatorWithDefaultOptions name_allocator;
+        const size_t input_count = session->GetInputCount();
+        const size_t output_count = session->GetOutputCount();
+
+        for (size_t i = 0; i < input_count; ++i) {
+            auto input_name = session->GetInputNameAllocated(i, name_allocator);
+            const auto info = session->GetInputTypeInfo(i).GetTensorTypeAndShapeInfo();
+            const std::string message = "ToxicDetector model input[" + std::to_string(i) +
+                "] name='" + input_name.get() + "', " + describe_tensor(info);
+            UtilityFunctions::print(String::utf8(message.c_str()));
+        }
+        for (size_t i = 0; i < output_count; ++i) {
+            auto output_name = session->GetOutputNameAllocated(i, name_allocator);
+            const auto info = session->GetOutputTypeInfo(i).GetTensorTypeAndShapeInfo();
+            const std::string message = "ToxicDetector model output[" + std::to_string(i) +
+                "] name='" + output_name.get() + "', " + describe_tensor(info);
+            UtilityFunctions::print(String::utf8(message.c_str()));
+        }
+
+        if (input_count != 2 || output_count != 1) {
+            UtilityFunctions::push_error(
+                "ToxicDetector: unsupported ONNX tensor count (inputs=",
+                static_cast<int64_t>(input_count), ", outputs=",
+                static_cast<int64_t>(output_count),
+                "); expected two inputs and one output. See metadata above.");
             session.reset(); ort_env.reset(); vocab.clear(); model_labels.clear();
             return ERR_INVALID_DATA;
         }
 
         bool found_input_ids = false;
         bool found_attention_mask = false;
-        Ort::AllocatorWithDefaultOptions name_allocator;
-        for (size_t i = 0; i < session->GetInputCount(); ++i) {
+        for (size_t i = 0; i < input_count; ++i) {
             auto input_name = session->GetInputNameAllocated(i, name_allocator);
             const std::string name = input_name.get();
-            if (name != "input_ids" && name != "attention_mask") {
-                UtilityFunctions::push_error("ToxicDetector: unexpected ONNX input: ", String::utf8(name.c_str()));
-                session.reset(); ort_env.reset(); vocab.clear(); model_labels.clear();
-                return ERR_INVALID_DATA;
-            }
             found_input_ids = found_input_ids || name == "input_ids";
             found_attention_mask = found_attention_mask || name == "attention_mask";
 
-            const auto input_info = session->GetInputTypeInfo(i).GetTensorTypeAndShapeInfo();
-            const auto input_shape = input_info.GetShape();
-            if (input_info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64 ||
-                input_shape.size() != 2 ||
-                (input_shape[0] > 0 && input_shape[0] != 1) ||
-                (input_shape[1] > 0 && input_shape[1] != MAX_TOKENS)) {
-                UtilityFunctions::push_error("ToxicDetector: ONNX input must be int64 [1, 128] or dynamic batch/sequence.");
+            const auto info = session->GetInputTypeInfo(i).GetTensorTypeAndShapeInfo();
+            const auto shape = info.GetShape();
+            if ((name != "input_ids" && name != "attention_mask") ||
+                info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64 ||
+                shape.size() != 2 ||
+                (shape[0] > 0 && shape[0] != 1) ||
+                (shape[1] > 0 && shape[1] != MAX_TOKENS)) {
+                UtilityFunctions::push_error(
+                    "ToxicDetector: incompatible ONNX input at index ",
+                    static_cast<int64_t>(i),
+                    ". Actual name/type/shape are printed above; expected int64 [1, 128] "
+                    "or dynamic batch/sequence for input_ids and attention_mask.");
                 session.reset(); ort_env.reset(); vocab.clear(); model_labels.clear();
                 return ERR_INVALID_DATA;
             }
@@ -336,7 +369,9 @@ Error ToxicDetector::load_model(const String &model_path, const String &vocab_pa
             output_shape.size() != 2 ||
             (output_shape[0] > 0 && output_shape[0] != 1) ||
             output_shape[1] != 7) {
-            UtilityFunctions::push_error("ToxicDetector: ONNX output must be float32 logits [1, 7] and inputs must match the documented contract.");
+            UtilityFunctions::push_error(
+                "ToxicDetector: incompatible ONNX output. Actual metadata is printed above; "
+                "expected float32 logits [1, 7] and the two documented inputs.");
             session.reset(); ort_env.reset(); vocab.clear(); model_labels.clear();
             return ERR_INVALID_DATA;
         }
