@@ -208,3 +208,4 @@ jobs:
         with:
           name: toxic-detector-ios-device-${{ matrix.target }}-arm64
           path: bin/ios/libtoxic_detector.ios.${{ matrix.target }}.a
+
