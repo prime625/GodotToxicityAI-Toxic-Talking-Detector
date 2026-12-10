@@ -169,3 +169,32 @@ tensor contract.
 
 The source scaffold is provided under the MIT License. Third-party dependencies and
 model assets retain their own licenses.
+
+
+## 0.4.2 — Native tokenizer parity diagnostics
+
+The native extension now exposes `debug_tokenize(text)` as a diagnostic API.
+After `load_model()` succeeds, it returns the native `input_ids` and
+`attention_mask` arrays without running ONNX inference. This makes it possible
+to compare the C++ tokenizer directly with the official Hugging Face tokenizer.
+
+Generate a reference corpus after downloading the model assets:
+
+```bash
+python tools/generate_tokenizer_fixtures.py
+```
+
+Copy/build the extension into the demo project, then run the Godot parity test:
+
+```bash
+godot --headless --path demo --script res://tests/tokenizer_parity.gd
+```
+
+The test reports the first mismatching text and exits with a failure code.
+The corpus deliberately includes punctuation, mixed case, accented text,
+non-Latin text, empty input, and truncation. A failure is useful evidence:
+do not treat a successful native compile as proof of tokenizer parity.
+
+`debug_tokenize()` is intended for development/testing. It exposes token IDs,
+not user message content or model scores. Remove or restrict this diagnostic
+surface before a production release if your application does not need it.
