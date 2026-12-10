@@ -25,7 +25,12 @@ func _run() -> void:
         _fail("Tokenizer fixture file must contain a JSON array.")
         return
 
-    var detector := ToxicDetector.new()
+    # Resolve the GDExtension class dynamically: GDScript parses this script
+    # before the runtime extension class is available to the static analyzer.
+    var detector: Object = ClassDB.instantiate("ToxicDetector")
+    if detector == null:
+        _fail("ToxicDetector class is not registered after loading the GDExtension.")
+        return
     var load_error: int = detector.load_model(MODEL_PATH, VOCAB_PATH, LABELS_PATH)
     if load_error != OK:
         _fail("load_model failed with Error code %d" % load_error)
