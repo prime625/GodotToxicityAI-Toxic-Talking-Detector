@@ -31,7 +31,8 @@ static String from_std(const std::string &s) {
     return String::utf8(s.c_str());
 }
 
-static std::string describe_tensor(const Ort::TensorTypeAndShapeInfo &info) {
+template <typename TensorInfo>
+static std::string describe_tensor(const TensorInfo &info) {
     std::ostringstream description;
     description << "element_type=" << static_cast<int>(info.GetElementType()) << ", shape=[";
     const auto shape = info.GetShape();
