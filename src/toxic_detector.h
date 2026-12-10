@@ -50,6 +50,7 @@ public:
     bool is_model_loaded() const;
     void set_fail_closed(bool enabled);
     bool is_fail_closed() const;
+    Dictionary debug_tokenize(const String &text) const;
     Dictionary analyze(const String &text) const;
     void set_thresholds(const Dictionary &thresholds);
     Dictionary get_thresholds() const;
