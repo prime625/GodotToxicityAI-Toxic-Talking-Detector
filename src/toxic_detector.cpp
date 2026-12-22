@@ -1,6 +1,7 @@
 #include "toxic_detector.h"
 
 #include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 #include <godot_cpp/classes/json.hpp>
@@ -13,6 +14,30 @@
 #include <sstream>
 #include <utility>
 #include <string>
+
+#if defined(TOXIC_DETECTOR_ANDROID_DYNAMIC_ORT)
+#include <dlfcn.h>
+#include <mutex>
+#include <sys/stat.h>
+#endif
+
+
+#if defined(TOXIC_DETECTOR_ANDROID_DYNAMIC_ORT)
+// Android's Godot Editor loads a GDExtension from its private dynamic-library
+// cache. Its .gdextension [dependencies] entries are export metadata, not a
+// guarantee that a sibling .so is preloaded in the editor process. Resolve
+// OrtGetApiBase through an explicitly dlopen'ed ONNX Runtime library instead.
+namespace {
+using OrtGetApiBaseFunction = const OrtApiBase *(ORT_API_CALL *)(void);
+void *g_ort_runtime_handle = nullptr;
+OrtGetApiBaseFunction g_real_ort_get_api_base = nullptr;
+std::mutex g_ort_runtime_mutex;
+}
+
+extern "C" ORT_EXPORT const OrtApiBase *ORT_API_CALL OrtGetApiBase(void) {
+    return g_real_ort_get_api_base ? g_real_ort_get_api_base() : nullptr;
+}
+#endif
 
 namespace godot {
 
@@ -30,6 +55,110 @@ static std::string to_std(const String &s) {
 static String from_std(const std::string &s) {
     return String::utf8(s.c_str());
 }
+
+
+#if defined(TOXIC_DETECTOR_ANDROID_DYNAMIC_ORT)
+static String get_android_ort_resource_path() {
+#if defined(__aarch64__)
+    return "res://addons/toxic_detector/bin/android/arm64-v8a/libonnxruntime.so";
+#elif defined(__arm__)
+    return "res://addons/toxic_detector/bin/android/armeabi-v7a/libonnxruntime.so";
+#elif defined(__x86_64__)
+    return "res://addons/toxic_detector/bin/android/x86_64/libonnxruntime.so";
+#elif defined(__i386__)
+    return "res://addons/toxic_detector/bin/android/x86/libonnxruntime.so";
+#else
+    return String();
+#endif
+}
+
+static bool ensure_android_onnxruntime_loaded() {
+    std::lock_guard<std::mutex> lock(g_ort_runtime_mutex);
+    if (g_real_ort_get_api_base != nullptr) {
+        return true;
+    }
+
+    // In an exported Android APK the runtime may already be discoverable in
+    // the app's native-library namespace. Try that first.
+    if (g_ort_runtime_handle == nullptr) {
+        g_ort_runtime_handle = dlopen("libonnxruntime.so", RTLD_NOW | RTLD_LOCAL);
+    }
+
+    // The Android Editor runs projects from shared storage and copies the
+    // extension itself into its private cache. Copy the ORT .so from res:// to
+    // user:// as well, then load it from app-private storage (shared storage
+    // may be mounted noexec on Android).
+    if (g_ort_runtime_handle == nullptr) {
+        const String resource_path = get_android_ort_resource_path();
+        if (resource_path.is_empty()) {
+            UtilityFunctions::push_error("ToxicDetector: unsupported Android ABI for ONNX Runtime.");
+            return false;
+        }
+
+        Ref<FileAccess> source = FileAccess::open(resource_path, FileAccess::READ);
+        if (source.is_null()) {
+            UtilityFunctions::push_error("ToxicDetector: cannot open Android ONNX Runtime library: ", resource_path);
+            return false;
+        }
+        PackedByteArray library_bytes = source->get_buffer(source->get_length());
+        if (library_bytes.is_empty()) {
+            UtilityFunctions::push_error("ToxicDetector: Android ONNX Runtime library is empty: ", resource_path);
+            return false;
+        }
+
+        const String cache_path = "user://toxic_detector_onnxruntime.so";
+        const String absolute_path = ProjectSettings::get_singleton()->globalize_path(cache_path);
+        const CharString absolute_utf8 = absolute_path.utf8();
+
+        // Android 14+ can reject dynamically loaded code if the file remains
+        // writable. Make an existing cached copy writable before replacing it.
+        chmod(absolute_utf8.get_data(), 0600);
+
+        Ref<FileAccess> destination = FileAccess::open(cache_path, FileAccess::WRITE);
+        if (destination.is_null()) {
+            UtilityFunctions::push_error("ToxicDetector: cannot create private ONNX Runtime cache file: ", cache_path);
+            return false;
+        }
+        destination->store_buffer(library_bytes);
+        destination->flush();
+        destination->close();
+
+        // Mark the completed library read-only before dlopen, as required by
+        // Android's newer dynamic-code-loading restrictions.
+        if (chmod(absolute_utf8.get_data(), 0444) != 0) {
+            UtilityFunctions::push_error("ToxicDetector: cannot mark cached ONNX Runtime library read-only: ", absolute_path);
+            return false;
+        }
+
+        g_ort_runtime_handle = dlopen(absolute_utf8.get_data(), RTLD_NOW | RTLD_LOCAL);
+    }
+
+    if (g_ort_runtime_handle == nullptr) {
+        const char *error = dlerror();
+        UtilityFunctions::push_error(
+            "ToxicDetector: dlopen failed for Android ONNX Runtime: ",
+            error ? String::utf8(error) : String("unknown dynamic-loader error")
+        );
+        return false;
+    }
+
+    dlerror(); // Clear any previous loader error before resolving the entry point.
+    void *symbol = dlsym(g_ort_runtime_handle, "OrtGetApiBase");
+    const char *symbol_error = dlerror();
+    if (symbol == nullptr || symbol_error != nullptr) {
+        UtilityFunctions::push_error(
+            "ToxicDetector: Android ONNX Runtime does not export OrtGetApiBase: ",
+            symbol_error ? String::utf8(symbol_error) : String("symbol not found")
+        );
+        return false;
+    }
+
+    g_real_ort_get_api_base = reinterpret_cast<OrtGetApiBaseFunction>(symbol);
+    UtilityFunctions::print("ToxicDetector: Android ONNX Runtime loaded successfully.");
+    return true;
+}
+#endif
+
 
 template <typename TensorInfo>
 static std::string describe_tensor(const TensorInfo &info) {
@@ -298,11 +427,23 @@ Error ToxicDetector::load_model(const String &model_path, const String &vocab_pa
         return ERR_INVALID_DATA;
     }
 
+#if defined(TOXIC_DETECTOR_ANDROID_DYNAMIC_ORT)
+    if (!ensure_android_onnxruntime_loaded()) {
+        session.reset();
+        session_options.reset();
+        ort_env.reset();
+        vocab.clear();
+        model_labels.clear();
+        return ERR_CANT_OPEN;
+    }
+#endif
+
     try {
         ort_env = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_WARNING, "GodotToxicDetector");
-        session_options.SetIntraOpNumThreads(2);
-        session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-        session = std::make_unique<Ort::Session>(*ort_env, model_bytes.ptr(), static_cast<size_t>(model_bytes.size()), session_options);
+        session_options = std::make_unique<Ort::SessionOptions>();
+        session_options->SetIntraOpNumThreads(2);
+        session_options->SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+        session = std::make_unique<Ort::Session>(*ort_env, model_bytes.ptr(), static_cast<size_t>(model_bytes.size()), *session_options);
 
         // Print the real ONNX tensor contract before validation. This makes
         // model/export mismatches diagnosable without weakening runtime checks.
@@ -331,7 +472,7 @@ Error ToxicDetector::load_model(const String &model_path, const String &vocab_pa
                 static_cast<int64_t>(input_count), ", outputs=",
                 static_cast<int64_t>(output_count),
                 "); expected two inputs and one output. See metadata above.");
-            session.reset(); ort_env.reset(); vocab.clear(); model_labels.clear();
+            session.reset(); session_options.reset(); ort_env.reset(); vocab.clear(); model_labels.clear();
             return ERR_INVALID_DATA;
         }
 
@@ -355,7 +496,7 @@ Error ToxicDetector::load_model(const String &model_path, const String &vocab_pa
                     static_cast<int64_t>(i),
                     ". Actual name/type/shape are printed above; expected int64 [1, 128] "
                     "or dynamic batch/sequence for input_ids and attention_mask.");
-                session.reset(); ort_env.reset(); vocab.clear(); model_labels.clear();
+                session.reset(); session_options.reset(); ort_env.reset(); vocab.clear(); model_labels.clear();
                 return ERR_INVALID_DATA;
             }
         }
@@ -373,7 +514,7 @@ Error ToxicDetector::load_model(const String &model_path, const String &vocab_pa
             UtilityFunctions::push_error(
                 "ToxicDetector: incompatible ONNX output. Actual metadata is printed above; "
                 "expected float32 logits [1, 7] and the two documented inputs.");
-            session.reset(); ort_env.reset(); vocab.clear(); model_labels.clear();
+            session.reset(); session_options.reset(); ort_env.reset(); vocab.clear(); model_labels.clear();
             return ERR_INVALID_DATA;
         }
 
@@ -381,7 +522,7 @@ Error ToxicDetector::load_model(const String &model_path, const String &vocab_pa
         return OK;
     } catch (const Ort::Exception &e) {
         UtilityFunctions::push_error("ToxicDetector ONNX load failed: ", e.what());
-        session.reset(); ort_env.reset(); vocab.clear();
+        session.reset(); session_options.reset(); ort_env.reset(); vocab.clear();
         return ERR_CANT_OPEN;
     }
 #endif
@@ -390,6 +531,7 @@ Error ToxicDetector::load_model(const String &model_path, const String &vocab_pa
 void ToxicDetector::unload_model() {
 #ifdef TOXIC_DETECTOR_WITH_ONNXRUNTIME
     session.reset();
+    session_options.reset();
     ort_env.reset();
 #endif
     vocab.clear();

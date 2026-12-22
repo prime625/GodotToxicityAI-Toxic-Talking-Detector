@@ -80,14 +80,23 @@ if with_onnxruntime:
 
     env.Append(CPPPATH=[str(ort_include)])
     env.Append(CPPDEFINES=["TOXIC_DETECTOR_WITH_ONNXRUNTIME"])
-    if platform in ("linux", "android"):
+    if platform == "linux":
         ort_library = "libonnxruntime.so"
         if not (ort_lib / ort_library).exists():
             print("ONNX Runtime library not found: " + str(ort_lib / ort_library))
             Exit(1)
         env.Append(LIBPATH=[str(ort_lib)], LIBS=["onnxruntime"])
-        if platform == "linux":
-            env.Append(LINKFLAGS=["-Wl,-rpath,$ORIGIN"])
+        env.Append(LINKFLAGS=["-Wl,-rpath,$ORIGIN"])
+    elif platform == "android":
+        # Do not link libonnxruntime.so as DT_NEEDED: the Android Editor loads
+        # project GDExtensions from its own cache, while the project's sibling
+        # .so is not automatically preloaded into that process. toxic_detector.cpp
+        # dlopen()s the packaged ORT library from app-private user:// storage.
+        ort_library = "libonnxruntime.so"
+        if not (ort_lib / ort_library).exists():
+            print("ONNX Runtime Android library not found: " + str(ort_lib / ort_library))
+            Exit(1)
+        env.Append(CPPDEFINES=["TOXIC_DETECTOR_ANDROID_DYNAMIC_ORT"])
 else:
     print("Building without ONNX Runtime: rule-only fallback")
 

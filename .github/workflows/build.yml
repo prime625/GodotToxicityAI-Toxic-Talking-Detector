@@ -109,6 +109,22 @@ jobs:
           cp "/tmp/ort/unpacked/jni/${{ matrix.abi }}/libonnxruntime.so" "thirdparty/onnxruntime/android/${{ matrix.abi }}/"
       - name: Build Android ${{ matrix.abi }}
         run: scons platform=android target=template_release arch=${{ matrix.arch }} with_onnxruntime=1
+      - name: Verify Android runtime is loaded dynamically (not a missing ELF dependency)
+        shell: bash
+        run: |
+          set -euo pipefail
+          LLVM_BIN="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          EXTENSION="bin/android/libtoxic_detector.android.${{ matrix.arch }}.so"
+          test -s "$EXTENSION"
+          if "$LLVM_BIN/llvm-nm" --undefined-only "$EXTENSION" | grep -q 'OrtGetApiBase'; then
+            echo "ERROR: unresolved OrtGetApiBase remains in $EXTENSION"
+            exit 1
+          fi
+          if "$LLVM_BIN/llvm-readelf" -d "$EXTENSION" | grep -q 'Shared library: \[libonnxruntime.so\]'; then
+            echo "ERROR: Android extension still has a DT_NEEDED dependency on libonnxruntime.so"
+            exit 1
+          fi
+          echo "Android extension has no unresolved OrtGetApiBase / libonnxruntime.so dependency."
       - uses: actions/upload-artifact@v4
         with:
           name: toxic-detector-android-${{ matrix.abi }}

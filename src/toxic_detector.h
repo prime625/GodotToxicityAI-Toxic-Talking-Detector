@@ -38,7 +38,7 @@ private:
 #ifdef TOXIC_DETECTOR_WITH_ONNXRUNTIME
     std::unique_ptr<Ort::Env> ort_env;
     std::unique_ptr<Ort::Session> session;
-    Ort::SessionOptions session_options;
+    std::unique_ptr<Ort::SessionOptions> session_options;
 #endif
 
     std::vector<int64_t> tokenize_to_ids(const String &text, std::vector<int64_t> &attention_mask) const;
