@@ -208,3 +208,106 @@ jobs:
         with:
           name: toxic-detector-ios-device-${{ matrix.target }}-arm64
           path: bin/ios/libtoxic_detector.ios.${{ matrix.target }}.a
+
+
+  package-addon:
+    name: Package complete GDExtension addon
+    needs: [linux, android, ios-onnxruntime-device, ios]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download all platform build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: toxic-detector-*
+          path: artifacts
+          merge-multiple: false
+      - name: Download iOS ONNX Runtime framework
+        uses: actions/download-artifact@v4
+        with:
+          name: onnxruntime-ios-device-1.32.0
+          path: artifacts/onnxruntime-ios-device
+      - name: Assemble addon and model package
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$GITHUB_WORKSPACE/package"
+          ADDON="$ROOT/addons/toxic_detector"
+          mkdir -p "$ADDON/bin/android/arm64-v8a" \
+                   "$ADDON/bin/android/armeabi-v7a" \
+                   "$ADDON/bin/android/x86_64" \
+                   "$ADDON/bin/android/x86" \
+                   "$ADDON/bin/ios" "$ROOT/models" "$ROOT/docs"
+
+          # Start from the checked-in GDExtension wrapper and native script.
+          cp godot/addons/toxic_detector/toxic_detector.gd "$ADDON/"
+          cp godot/addons/toxic_detector/toxic_detector.gdextension "$ADDON/"
+
+          # Copy each compiled extension library into the addon's canonical bin folder.
+          find artifacts -type f \( -name 'libtoxic_detector*.so' -o -name 'libtoxic_detector*.dylib' -o -name 'toxic_detector*.dll' \) -print0 |
+          while IFS= read -r -d '' file; do
+            base="$(basename "$file")"
+            case "$base" in
+              *android.arm64.so) dest="$ADDON/bin/$base" ;;
+              *android.arm32.so) dest="$ADDON/bin/$base" ;;
+              *android.x86_64.so) dest="$ADDON/bin/$base" ;;
+              *android.x86_32.so) dest="$ADDON/bin/$base" ;;
+              *linux.x86_64.so) dest="$ADDON/bin/$base" ;;
+              *ios.*.a) dest="$ADDON/bin/ios/$base" ;;
+              *) dest="$ADDON/bin/$base" ;;
+            esac
+            cp "$file" "$dest"
+          done
+
+          # ONNX Runtime shared libraries must be packaged beside their matching ABI.
+          find artifacts -type f -name 'libonnxruntime.so' -print0 |
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              *arm64-v8a*) dest="$ADDON/bin/android/arm64-v8a/libonnxruntime.so" ;;
+              *armeabi-v7a*) dest="$ADDON/bin/android/armeabi-v7a/libonnxruntime.so" ;;
+              *x86_64*) dest="$ADDON/bin/android/x86_64/libonnxruntime.so" ;;
+              */x86/*) dest="$ADDON/bin/android/x86/libonnxruntime.so" ;;
+              *) dest="$ADDON/bin/libonnxruntime.so" ;;
+            esac
+            mkdir -p "$(dirname "$dest")"
+            cp "$file" "$dest"
+          done
+
+          # Keep the iOS ONNX Runtime XCFramework and headers in the same addon package.
+          mkdir -p "$ADDON/bin/ios/onnxruntime"
+          if [ -d artifacts/onnxruntime-ios-device/onnxruntime.xcframework ]; then
+            cp -R artifacts/onnxruntime-ios-device/onnxruntime.xcframework "$ADDON/bin/ios/onnxruntime/"
+          fi
+          if [ -d artifacts/onnxruntime-ios-device/Headers ]; then
+            cp -R artifacts/onnxruntime-ios-device/Headers "$ADDON/bin/ios/onnxruntime/"
+          fi
+
+          # Download the exact model/tokenizer assets used by the CI smoke test.
+          python -m pip install --disable-pip-version-check --quiet requests
+          python tools/download_model.py
+          cp -a demo/models/. "$ROOT/models/"
+          cp README.md "$ROOT/README_TOXIC_DETECTOR.md"
+          cp LICENSE "$ROOT/LICENSE_TOXIC_DETECTOR"
+          cat > "$ROOT/INSTALL.txt" <<'EOF'
+          TOXIC DETECTOR - COMPLETE PACKAGE
+
+          Copy the addons/ and models/ directories into the root of your Godot project.
+          The model is loaded from res://models/ and the GDExtension from res://addons/toxic_detector/.
+          Keep the ONNX Runtime shared library for the target ABI when exporting Android.
+          iOS static archives and the ONNX Runtime XCFramework are included under
+          addons/toxic_detector/bin/ios; iOS export-template integration may require
+          the platform-specific static-library setup described by the project documentation.
+
+          This package contains CI build outputs. A successful compile does not replace
+          runtime testing on each target device and architecture.
+          EOF
+
+          cd "$ROOT"
+          zip -qr "$GITHUB_WORKSPACE/toxic-detector-addon-complete.zip" addons models README_TOXIC_DETECTOR.md LICENSE_TOXIC_DETECTOR INSTALL.txt
+          echo "Package contents:"
+          find addons models -type f -print | sort
+      - uses: actions/upload-artifact@v4
+        with:
+          name: toxic-detector-addon-complete
+          path: toxic-detector-addon-complete.zip
+          if-no-files-found: error

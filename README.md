@@ -198,3 +198,16 @@ do not treat a successful native compile as proof of tokenizer parity.
 `debug_tokenize()` is intended for development/testing. It exposes token IDs,
 not user message content or model scores. Remove or restrict this diagnostic
 surface before a production release if your application does not need it.
+
+## One-click CI package
+
+The `Build GDExtension` workflow now runs its iOS build jobs on `macos-15-intel` and
+has a final `package-addon` job. Once all required platform jobs succeed, download
+`toxic-detector-addon-complete.zip` from the workflow run's Artifacts section.
+The ZIP contains the Godot `addons/toxic_detector` directory, the ONNX Runtime
+libraries/frameworks produced by the jobs, and the model/tokenizer assets under
+`models/`. Copy `addons/` and `models/` into the root of the Godot project.
+
+The package job assembles CI outputs; it does not claim that every target has been
+runtime-tested. In particular, test Android inference on the actual device and
+complete the iOS static-library export integration before shipping.

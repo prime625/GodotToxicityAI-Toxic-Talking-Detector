@@ -20,3 +20,35 @@ windows.debug.x86_64 = "res://addons/toxic_detector/bin/toxic_detector.windows.x
 windows.release.x86_64 = "res://addons/toxic_detector/bin/toxic_detector.windows.x86_64.dll"
 ios.debug = "res://addons/toxic_detector/bin/libtoxic_detector.ios.template_debug.xcframework"
 ios.release = "res://addons/toxic_detector/bin/libtoxic_detector.ios.template_release.xcframework"
+
+[dependencies]
+linux.debug.x86_64 = {
+	"res://addons/toxic_detector/bin/libonnxruntime.so" : ""
+}
+linux.release.x86_64 = {
+	"res://addons/toxic_detector/bin/libonnxruntime.so" : ""
+}
+android.debug.arm64 = {
+	"res://addons/toxic_detector/bin/android/arm64-v8a/libonnxruntime.so" : ""
+}
+android.release.arm64 = {
+	"res://addons/toxic_detector/bin/android/arm64-v8a/libonnxruntime.so" : ""
+}
+android.debug.arm32 = {
+	"res://addons/toxic_detector/bin/android/armeabi-v7a/libonnxruntime.so" : ""
+}
+android.release.arm32 = {
+	"res://addons/toxic_detector/bin/android/armeabi-v7a/libonnxruntime.so" : ""
+}
+android.debug.x86_64 = {
+	"res://addons/toxic_detector/bin/android/x86_64/libonnxruntime.so" : ""
+}
+android.release.x86_64 = {
+	"res://addons/toxic_detector/bin/android/x86_64/libonnxruntime.so" : ""
+}
+android.debug.x86_32 = {
+	"res://addons/toxic_detector/bin/android/x86/libonnxruntime.so" : ""
+}
+android.release.x86_32 = {
+	"res://addons/toxic_detector/bin/android/x86/libonnxruntime.so" : ""
+}
